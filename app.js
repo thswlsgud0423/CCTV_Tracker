@@ -271,12 +271,12 @@ const told = p => { if (p.partial) return p.partial.fresh ? `완전 포위는 �
 
 // ── 입력: 부대 명단은 "이름, 좌표, 팀 수, 준비시간" 한 줄씩. 좌표는 군 좌표 또는 위도, 경도
 function place(text) {
-  const inside = (la, lo) => la > 33.9 && la < 38.7 && lo > 124.5 && lo < 130 ? { lat: la, lon: lo } : null, m = String(text).trim().match(/^(-?\d+\.\d+)[\s,]+(-?\d+\.\d+)$/); if (m) return inside(+m[1], +m[2]);
+  const inside = (la, lo) => la > 33.9 && la < 38.7 && lo > 124.5 && lo < 130 ? { lat: la, lon: lo } : null, m = String(text).trim().match(/^(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)$/); if (m) return inside(+m[1], +m[2]);
   try { const [lo, la] = mgrs.toPoint(String(text).replace(/\s/g, "").toUpperCase()); return inside(la, lo); } catch { return null; }
 }
 function roster(text, label, count, wait) {
   const out = [], names = new Set(); text.split("\n").forEach((line, i) => { if (!line.trim()) return; const f = line.split(/[,\t]/).map(x => x.trim()), no = m => { throw new Error(`${label} ${i + 1}번째 줄: ${m}`); };
-    const pair = /^\d+\.\d+$/.test(f[1] || "") && /^\d+\.\d+$/.test(f[2] || ""), at = place(pair ? `${f[1]}, ${f[2]}` : f[1] || ""), rest = f.slice(pair ? 3 : 2);
+    const pair = /^\d+(\.\d+)?$/.test(f[1] || "") && /^1[23]\d(\.\d+)?$/.test(f[2] || ""), at = place(pair ? `${f[1]}, ${f[2]}` : f[1] || ""), rest = f.slice(pair ? 3 : 2);
     if (!f[0]) no("이름이 없습니다"); if (names.has(f[0])) no("같은 이름이 두 번 있습니다"); if (!at) no("좌표를 읽을 수 없습니다"); if (!/^\d+$/.test(rest[0] || "") || +rest[0] < 1 || +rest[0] > 100) no("수량은 1~100 숫자로 적으세요"); if (rest[1] && !/^\d+$/.test(rest[1])) no("준비시간은 분 단위 숫자로 적으세요");
     names.add(f[0]); out.push({ name: f[0], ...at, [count]: +rest[0], prep: rest[1] ? +rest[1] : wait }); }); return out;
 }
@@ -329,16 +329,21 @@ $("#copy").onclick = async () => {
 // ── CCTV: 지도를 키우면 점으로 보이고, 더 키우면 화면 가운데에서 가까운 곳부터 실제 영상을 띄운다
 let cams = [], camAsked = 0, camReady = null, looked = "", lookList = null;
 const rewinds = n => !window.PAGES && n.slice(0, 8).includes("국도");                       // 국도 카메라는 지난 15분을 남겨 두고, 고속도로 카메라는 실시간만 된다
-async function lookup() { if (!phases.length || working) return; const b = phases.indexOf(phaseAt(now)), key = `${b}|${phases[b].t}|${Math.floor(now / 5)}`; if (key === looked) return; looked = key; await loadCams(false); if (!cams.length) { const first = lookList === null; lookList = []; setTimeout(() => { looked = ""; if (tab === "cctv") draw(true); }, 15000); if (first) draw(true); return; } await camReady; const x = await ask("look", { base: b, t: now }); if (x.fail) return; lookList = x.list; draw(true); }
+async function lookup() { if (!phases.length || working) return; const b = phases.indexOf(phaseAt(now)), key = `${b}|${phases[b].t}|${Math.floor(now / 5)}`; if (key === looked) return; looked = key; await loadCams(false); if (!cams.length) { const first = lookList === null; lookList = []; setTimeout(() => { looked = ""; if (tab === "cctv") draw(true); }, 15000); if (first) draw(true); return; } await camReady; const x = await ask("look", { base: b, t: now }); if (x.fail) return; lookList = Object.assign(x.list, { of: phases[b].t }); draw(true); }
 // ── 자동 추적: 지나갔을 법한 카메라의 영상을 서버가 훑어 닮은 차를 고른다. 사람이 "이 차 맞음"을 누르면 포위망을 고치고 다음 카메라로 이어 간다
 const HUE = { white: ["흰색", "#f4f4f4"], silver: ["은색·회색", "#9aa1a9"], black: ["검정", "#1d1f22"], red: ["빨강", "#d92f2f"], blue: ["파랑", "#2f62d9"], yellow: ["노랑·주황", "#eaa21f"], green: ["초록", "#2f8f4a"] };
 let refPhoto = null;                                 // 이 화면에만 두는 찾는 차 사진
 let track = { on: false, color: "", size: "", data: null, sent: "", text: "", photo: null, path: [] };   // path: 사람이 맞다고 한 포착 {n, t, url}
 const post = (u, x) => fetch(u, { method: "POST", body: JSON.stringify(x) }).then(q => q.json());
-function trackCams() { return (lookList || []).filter(x => cams[x.i] && cams[x.i][0] !== track.last && (rewinds(cams[x.i][0]) ? x.to > now - 14 : x.to > now)).sort((a, b) => b.p - a.p).slice(0, 18).map(x => ({ i: x.i, n: cams[x.i][0], from: live.found / 1000 + x.from * 60, to: live.found / 1000 + x.to * 60 })); }
+// 볼 카메라: 지금 보거나 10분 안에 볼 곳부터, 그중 유력한 순서. 한 번 고른 곳은 시간대가 끝날 때까지 바꾸지 않는다
+function trackCams() {
+  const T = live.found / 1000, L = new Map((track.held || []).map(c => [c.n, c])); for (const x of lookList || []) if (cams[x.i] && !L.has(cams[x.i][0])) L.set(cams[x.i][0], { i: x.i, n: cams[x.i][0], from: T + x.from * 60, to: T + x.to * 60, p: x.p, ahead: !!x.ahead });
+  const t = Date.now() / 1000, soon = c => c.from < t + 600, had = c => (track.held || []).includes(c);
+  return [...L.values()].filter(c => c.n !== track.last && cams[c.i] && cams[c.i][0] === c.n && c.to > t - (rewinds(c.n) ? 840 : 0)).sort((a, b) => soon(b) - soon(a) || b.ahead - a.ahead || had(b) - had(a) || b.p - a.p).slice(0, 18);
+}
 async function sendTrack(fresh) {
-  if (!live || !track.on || !lookList) return; const L = trackCams(), key = JSON.stringify([L.map(c => [c.n, Math.round(c.from / 60)]), track.color, track.size]); if (key === track.sent && !fresh) return; track.sent = key;
-  const x = await post("/api/track", { on: true, keep: !fresh, color: track.color, size: track.size, cams: L }).catch(() => ({ fail: "서버에 연결되지 않았습니다" })); if (x.fail) { track.on = false; say(x.fail, true, 0); draw(true); }
+  if (!live || !track.on || working || !lookList || lookList.of !== phases[phases.length - 1].t) return; if (fresh || track.of !== lookList.of) track.held = []; track.of = lookList.of; const L = track.held = trackCams(), key = JSON.stringify([L.map(c => [c.n, Math.round(c.from / 60)]), track.color, track.size]); if (key === track.sent && !fresh) return; track.sent = key;
+  const x = await post("/api/track", { on: true, keep: !fresh, moved: track.moved, color: track.color, size: track.size, cams: L.map(({ i, n, from, to }) => ({ i, n, from, to })) }).catch(() => ({ fail: "서버에 연결되지 않았습니다" })); track.moved = false; if (x.fail) { track.on = false; say(x.fail, true, 0); draw(true); }
 }
 function stopTrack() { closeZoom(); if (track.on) post("/api/track", { on: false }).catch(() => {}); track.on = false; track.data = null; track.sent = track.text = ""; badge(); }
 const badge = () => { const n = track.on && track.data ? track.data.hits.length : 0; $("nav [data-tab=cctv]").textContent = n ? `CCTV 확인 (${n})` : "CCTV 확인"; };
@@ -387,7 +392,16 @@ function paintZoom() { const { x, i, imgs } = zoom, m = imgs[i], z = zoom; $("#v
 function runZoom(ts) { if (!zoom) return; if (zoom.on && ts >= zoom.next) { if (zoom.next) { zoom.i = (zoom.i + 1) % zoom.x.ts.length; paintZoom(); } zoom.next = ts + (zoom.i === zoom.x.ts.length - 1 ? 900 : 1000 / zoom.rate); } requestAnimationFrame(runZoom); }
 function nextHit(x, drop) { const L = track.data ? track.data.hits : [], i = L.findIndex(q => q.id === x.id), n = L[i + 1] || (i > 0 ? L[0] : null); if (drop) dropHit(x); if (n && n.id !== x.id) openZoom(n); else { closeZoom(); say("남은 후보가 없습니다. 새 후보가 나오면 알려 드립니다."); } }
 function dropHit(x) { track.data.hits = track.data.hits.filter(q => q.id !== x.id); badge(); post("/api/track", { drop: x.id }); if (tab === "cctv") draw(true); }
-async function takeHit(x) { const c = cams.find(q => q[0] === x.n); if (!c || working) return; closeZoom(); track.photo = x; x.pic = fetch(`/api/track/${x.id}/near`).then(r => r.ok ? r.blob() : null).then(b => b && URL.createObjectURL(b)).catch(() => null); spotted(c[1], c[2], x.t * 1000, c[0]); }
+// 사람이 "이 차 맞음"을 누른 후보: 사진을 붙이고, 그 전 시각의 후보는 치운다
+function matched(hit) {
+  hit.pic?.then(url => { if (!url) return; track.path.push({ n: hit.n, t: hit.t, url }); setRef(track.own ? refPhoto : url, track.own); });
+  track.last = hit.n; track.after = hit.t + 5; track.moved = true; track.shown = false; if (track.data) track.data.hits = []; badge();
+}
+async function takeHit(x) { const c = cams.find(q => q[0] === x.n); if (!c || working) return; closeZoom(); track.photo = x; x.pic = fetch(`/api/track/${x.id}/near`).then(r => r.ok ? r.blob() : null).then(b => b && URL.createObjectURL(b)).catch(() => null);
+  // 방금 손으로 넣은 포착과 같은 카메라, 2분 안쪽이면 위치는 이미 반영돼 있으니 사진만 붙인다
+  const L = phases.filter(p => p.site && p.seen != null), p = L[L.length - 1], m = p ? p.seen - (x.t * 1000 - live.found) / 60000 : -1;
+  if (m > -.2 && m < 2 && Math.hypot(p.site.lat - c[1], p.site.lon - c[2]) < .003) { track.photo = null; matched(x); return say(`${wall(x.t)} ${x.n} 사진을 추적 중인 차로 넣었습니다. 위치는 이미 반영돼 있습니다.`, false, 7000); }
+  spotted(c[1], c[2], x.t * 1000, c[0]); }
 $("#view").addEventListener("click", e => { const b = e.target.closest("[data-z]"); if (!b || !zoom) return; const k = b.dataset.z, z = zoom, n = z.x.ts.length;
   if (k === "close") closeZoom(); else if (k === "photo") photoFile.click(); else if (k === "play") { z.on = !z.on; b.textContent = z.on ? "멈춤" : "재생"; } else if (k === "rate") { z.rate = z.rate === 4 ? 2 : z.rate === 2 ? 8 : 4; b.textContent = z.rate === 4 ? "느리게" : z.rate === 2 ? "빠르게" : "보통"; }
   else if (k === "1" || k === "-1") { z.on = false; $("#view [data-z=play]").textContent = "재생"; z.i = (z.i + +k + n) % n; paintZoom(); } else if (k === "yes") takeHit(z.x); else if (k === "no") nextHit(z.x, true); else if (k === "skip") nextHit(z.x); else if (k === "cam") { const c = cams.find(q => q[0] === z.x.n), t = (z.x.t - live.found / 1000) / 60 - .1; closeZoom(); if (c) { map.jumpTo({ center: [c[2], c[1]], zoom: 13 }); openCam(c, true); cards.get(`${c[0]}${c[1]}`).past(t); } } });
@@ -395,7 +409,7 @@ $("#view").addEventListener("input", e => { if (!zoom) return; if (e.target.type
 function camTable() { return trackHtml() + camList(); }
 function camList() {
   lookup(); if (!lookList) return `<p class="note">확인할 CCTV를 고르는 중입니다.</p>`; if (!lookList.length) return `<p class="note">유력 경로 가까이에 확인할 CCTV가 없거나 목록을 받지 못했습니다.</p>`;
-  const row = x => { const c = cams[x.i], past = x.from <= now, can = rewinds(c[0]) && x.to > now - 15, what = !past ? ["wait", "실시간으로 감시"] : x.to > now ? ["cop", can && x.from < now - 1 ? "되감기와 실시간" : "실시간"] : can ? ["cop", "되감기 가능"] : ["bad", "관제센터에 요청"]; return `<tr data-k="c${x.i}" data-t="${x.from}"><td class="due">${hm(x.from)}~${hm(x.to)}</td><td>${esc(c[0])}<small>${grid8({ lat: c[1], lon: c[2] })}</small></td><td class="t">${Math.round(x.p)}%</td><td class="s ${what[0]}">${what[1]}</td></tr>`; };
+  const row = x => { const c = cams[x.i], past = x.from <= now, can = rewinds(c[0]) && x.to > now - 15, what = !past ? ["wait", "실시간으로 감시"] : x.to > now ? ["cop", can && x.from < now - 1 ? "되감기와 실시간" : "실시간"] : can ? ["cop", "되감기 가능"] : ["bad", "관제센터에 요청"]; return `<tr data-k="c${x.i}" data-t="${x.from}"><td class="due">${hm(x.from)}~${hm(x.to)}</td><td>${esc(c[0])}<small>${grid8({ lat: c[1], lon: c[2] })}</small></td><td class="t">${x.ahead ? "직진" : Math.round(x.p) + "%"}</td><td class="s ${what[0]}">${what[1]}</td></tr>`; };
   return `<p class="note">마지막 확인 위치에서 지났을 법한 순서입니다. 줄을 누르면 그 시각 영상이 열립니다. 국도는 최근 15분까지 되감을 수 있고, 그보다 오래된 영상은 도로 관리기관이나 관제센터에 요청해야 합니다.</p><table><thead><tr><th>확인할 시간대</th><th>카메라</th><th>경로 비율</th><th>볼 방법</th></tr></thead><tbody>${lookList.map(row).join("")}</tbody></table>`;
 }
 function askText() { const L = (lookList || []).filter(x => x.from <= now); return [`CCTV 확인 요청 ${hm(now)} 기준`, ...L.map(x => { const c = cams[x.i]; return `${hm(x.from)}~${hm(x.to)} ${c[0]} (${grid8({ lat: c[1], lon: c[2] })})`; })]; } const cards = new Map(), VIDEO_ZOOM = 12, MAXCAM = 4;
@@ -445,7 +459,7 @@ async function confirmSight(at, lag, name) {
   if (typeof known === "number") { const go = hit.up ? known : known + Math.PI; x.ways.sort((a, b) => Math.cos(b.head - go) - Math.cos(a.head - go)); if (Math.cos(x.ways[0].head - go) > .5) x.ways[0].same = true; }
   $("#caption").hidden = true; const el = $("#ask"); el.hidden = false;
   el.innerHTML = `<p><b>${hm(t - lag)}${name ? ` ${esc(name)}` : ""}</b>${lag >= 1 ? `에서 포착. 지금까지 ${Math.round(lag)}분 동안 최대 ${Math.max(1, Math.round(x.km))}km 이동할 수 있습니다.` : "에서 방금 포착했습니다."}</p>${hit ? `<img src="/api/track/${hit.id}" alt="찾은 차량"><p>차가 화면 ${hit.up ? "위" : "아래"}쪽으로 갔습니다. 사진 속 화살표 옆 지명이 들어 있는 쪽을 고르고, 없으면 "모름"을 누르세요.</p>` : "<p>어느 쪽으로 갔나요?</p>"}<div>${x.ways.map((w, i) => `<button class="main" data-w="${i}">${esc(w.text)}${w.same ? " (지난번과 같음)" : ""}</button>`).join("")}<button data-w="none">모름</button><button data-w="cancel">취소</button></div>`;
-  el.onclick = async e => { const q = e.target.closest("[data-w]"); if (!q || working) return; endAsk(); if (q.dataset.w === "cancel") return; const w = x.ways[+q.dataset.w] || (x.ways[0] && x.ways[0].k !== null ? { ...x.ways[0], head: null } : null), way = w && { k: w.k, f: w.f, head: w.head, text: w.head === null ? null : w.text }; if (hit) { hit.pic?.then(url => { if (!url) return; track.path.push({ n: hit.n, t: hit.t, url }); setRef(track.own ? refPhoto : url, track.own); }); track.last = name; track.after = hit.t + 5; track.shown = false; if (track.data) track.data.hits = []; badge(); if (w && w.head !== null) try { localStorage.setItem("dir2:" + name, JSON.stringify(hit.up ? w.head : w.head + Math.PI)); } catch { /* 저장 못 해도 진행 */ } }
+  el.onclick = async e => { const q = e.target.closest("[data-w]"); if (!q || working) return; endAsk(); if (q.dataset.w === "cancel") return; const w = x.ways[+q.dataset.w] || (x.ways[0] && x.ways[0].k !== null ? { ...x.ways[0], head: null } : null), way = w && { k: w.k, f: w.f, head: w.head, text: w.head === null ? null : w.text }; if (hit) { matched(hit); if (w && w.head !== null) try { localStorage.setItem("dir2:" + name, JSON.stringify(hit.up ? w.head : w.head + Math.PI)); } catch { /* 저장 못 해도 진행 */ } }
     if (live) return command("sight", at, lag + (clock() - t), way); const y = await act("sight", t, at.lat, at.lon, lag, undefined, way); if (y) { now = y.t; draw(true); fit(y); say(told(y), y.leaky, 12000); } };
 }
 function endAsk() { preview = null; $("#ask").hidden = true; draw(true); }
