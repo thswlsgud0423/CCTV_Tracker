@@ -1,0 +1,9 @@
+# 키와 훈련 정보는 절대 올리지 않는다
+its_key.txt
+data/saved/
+훈련기록/
+# 모델 파일은 README 의 주소에서 받는다
+model/
+__pycache__/
+*.pyc
+*.new
