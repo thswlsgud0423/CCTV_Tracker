@@ -20,6 +20,7 @@ let working = false, live = null, follow = true, tracks = [];   // live: {id, fo
 const clock = () => (Date.now() - live.found) / 60000;
 // 저장: 차례로 하나씩. 다른 기기(휴대폰 등)가 먼저 바꿨으면 덮어쓰지 않고 새로 읽게 한다
 let revision = "0", saving = Promise.resolve();
+const KEPT = window.PAGES ? "기록은 이 기기의 브라우저에만 남습니다." : "기록은 훈련기록 폴더에 남습니다.";
 const STALE = "다른 기기에서 상황이 바뀌어 저장하지 않았습니다. 새로고침한 뒤 다시 하세요.";
 function save(name, x) { const body = JSON.stringify(x); return saving = saving.then(async () => { const r = await fetch("/api/save/" + name, { method: "POST", body, headers: { "X-Rev": revision } }); if (r.status === 409) return say(STALE, true, 0); if (!r.ok) throw 0; if (name === "session") revision = (await r.json()).rev; }).catch(() => say("저장하지 못했습니다. 서버 창이 켜져 있는지 확인하세요.", true, 0)); }
 setInterval(() => { saving = saving.then(async () => { const r = await fetch("/api/rev").then(q => q.json()).catch(() => null); if (r === null || r === revision || working || sim) return; if (!live && r === "0") { revision = r; return; } if (track.on || !$("#ask").hidden || !$("#setup").hidden) say("다른 기기에서 상황이 바뀌었습니다. 하던 일을 마치고 새로고침하세요.", true, 0); else location.reload(); }); }, 10000);
@@ -292,7 +293,7 @@ $("#setup").onsubmit = async e => {
   if (gap > 55) return warn("마지막 확인과 발견 사이가 55분을 넘으면 60분 배치로 둘러쌀 수 없습니다. 최근 위치를 입력하세요.");
   if (!mock && (Date.now() - d) / 60000 > 55) return warn("발견한 지 55분이 넘었습니다. 최근 확인 위치와 시각으로 다시 입력하세요.");
   if (mock) { const o = { gap, inner: 20, fug: v("#fug") / 100, arm: v("#arm") / 100, move: +$("#move").value, ...(units.length ? { units, police } : FAKE) }; draft = { sim: true, found: +d, o }; $("#setup").hidden = true; if (at) return beginSim({ ...o, ...at }, +d); return pick("site", "지도에서 가상 도주 위치를 클릭하세요"); }
-  if (live && !confirm("진행 중인 훈련을 끝내고 새로 시작할까요? 지금까지의 기록은 훈련기록 폴더에 남습니다.")) return;
+  if (live && !confirm("진행 중인 훈련을 끝내고 새로 시작할까요? 지금까지의 " + KEPT)) return;
   save("roster", { units: $("#units").value, police: $("#police").value, move: $("#move").value, nomap: $("#nomap").checked });
   draft = { found: +d, o: { gap, units, police, inner: 20, fug: v("#fug") / 100, arm: v("#arm") / 100, move: +$("#move").value } }; $("#setup").hidden = true;
   if (at) begin(at); else pick("site", "지도에서 마지막 확인 위치를 클릭하세요");
@@ -305,7 +306,7 @@ async function begin(at) {
 }
 function liveUI() { document.body.classList.toggle("live", !!live); document.body.classList.toggle("sim", !!sim); $("#mode").textContent = live ? "실제 시각" : sim ? "시뮬레이션" : ""; $("#finish").hidden = !live; $("#preview").hidden = !live; $("#leave").hidden = !sim; $("#play").hidden = !!live && follow; playText(); }
 function goLive() { follow = true; now = clock(); end = Math.max(end, Math.ceil((now + 30) / 10) * 10); marks(); liveUI(); draw(true); }
-$("#finish").onclick = async () => { if (!confirm("훈련을 끝낼까요? 기록은 훈련기록 폴더에 남습니다.")) return; const r = await fetch("/api/archive", { method: "POST" }).catch(() => null); if (!r || !r.ok) return say("기록을 옮기지 못했습니다. 서버 창을 확인하세요.", true, 0); location.reload(); };
+$("#finish").onclick = async () => { if (!confirm("훈련을 끝낼까요? " + KEPT)) return; const r = await fetch("/api/archive", { method: "POST" }).catch(() => null); if (!r || !r.ok) return say("기록을 옮기지 못했습니다. 서버 창을 확인하세요.", true, 0); location.reload(); };
 async function resume(x) {                          // 화면이나 컴퓨터가 꺼졌다 켜져도 같은 입력으로 다시 계산해 이어 간다
   tracks = await fetch("/api/load/traffic").then(r => r.json()) || []; await useTraffic(tracks[0]); const f = new Date(x.found);
   if (!await start(x.start, f.getHours() * 60 + f.getMinutes())) return false;
@@ -327,7 +328,7 @@ $("#copy").onclick = async () => {
 };
 // ── CCTV: 지도를 키우면 점으로 보이고, 더 키우면 화면 가운데에서 가까운 곳부터 실제 영상을 띄운다
 let cams = [], camAsked = 0, camReady = null, looked = "", lookList = null;
-const rewinds = n => n.slice(0, 8).includes("국도");                       // 국도 카메라는 지난 15분을 남겨 두고, 고속도로 카메라는 실시간만 된다
+const rewinds = n => !window.PAGES && n.slice(0, 8).includes("국도");                       // 국도 카메라는 지난 15분을 남겨 두고, 고속도로 카메라는 실시간만 된다
 async function lookup() { if (!phases.length || working) return; const b = phases.indexOf(phaseAt(now)), key = `${b}|${phases[b].t}|${Math.floor(now / 5)}`; if (key === looked) return; looked = key; await loadCams(false); if (!cams.length) { const first = lookList === null; lookList = []; setTimeout(() => { looked = ""; if (tab === "cctv") draw(true); }, 15000); if (first) draw(true); return; } await camReady; const x = await ask("look", { base: b, t: now }); if (x.fail) return; lookList = x.list; draw(true); }
 // ── 자동 추적: 지나갔을 법한 카메라의 영상을 서버가 훑어 닮은 차를 고른다. 사람이 "이 차 맞음"을 누르면 포위망을 고치고 다음 카메라로 이어 간다
 const HUE = { white: ["흰색", "#f4f4f4"], silver: ["은색·회색", "#9aa1a9"], black: ["검정", "#1d1f22"], red: ["빨강", "#d92f2f"], blue: ["파랑", "#2f62d9"], yellow: ["노랑·주황", "#eaa21f"], green: ["초록", "#2f8f4a"] };
@@ -357,6 +358,7 @@ function setRef(url, own) { refPhoto = url; track.own = own; if (zoom) openZoom(
 const photoFile = Object.assign(document.createElement("input"), { type: "file", accept: "image/*" });   // 목록이 새로 그려져도 고르던 사진을 잃지 않게 화면 밖에 하나만 둔다
 photoFile.onchange = () => { const f = photoFile.files[0]; photoFile.value = ""; if (f) setRef(URL.createObjectURL(f), true); };   // 사진은 이 화면에만 두고 어디에도 보내지 않는다
 function trackHtml() {
+  if (window.PAGES) return `<div id="track"><p class="note">자동 추적과 영상 되감기는 PC에서 실행할 때만 됩니다. 여기서는 지도를 확대하면 실시간 CCTV를 볼 수 있습니다.</p></div>`;
   if (!live) return `<div id="track"><p class="note">자동 추적은 실제 영상을 쓰므로 실제 훈련 화면에서만 됩니다.</p></div>`; const o = (L, v) => L.map(([k, n]) => `<option value="${k}"${k === v ? " selected" : ""}>${n}</option>`).join(""), d = track.data;
   let h = `<div id="track"><div class="want"><label>찾는 차 색<select data-t="color">${o([["", "고르세요"], ...Object.entries(HUE).map(([k, x]) => [k, x[0]])], track.color)}</select></label><label>차종<select data-t="size">${o([["", "모름"], ["small", "승용차"], ["big", "화물·버스·승합"]], track.size)}</select></label><button data-t="go" class="${track.on ? "" : "main"}">${track.on ? "추적 중지" : "자동 추적 시작"}</button></div>` + mineHtml();
   if (track.on) { const c = d ? d.cams : [], see = c.filter(x => x.upto), late = c.filter(x => x.todo > 2).length, bad = c.filter(x => x.bad > 1).length; h += `<p class="note">${c.length ? `카메라 ${c.length}대 중 ${see.length}대 분석, 차 ${c.reduce((a, x) => a + x.cars, 0)}대 확인. ${late ? `지난 영상 훑는 중 ${late}대. ` : ""}${bad ? `영상이 안 나오는 카메라 ${bad}대. ` : ""}${d.ai === false ? "AI 모델을 열지 못해 AI 없이 찾습니다. " : ""}${d.hits.some(x => x.dark) ? "어두워서 색이 틀릴 수 있습니다. " : ""}${d.hits.length >= 25 ? "후보가 많습니다. 차종을 고르거나 다음 카메라 결과를 함께 보세요." : ""}` : "카메라를 고르는 중입니다."}</p>`;
@@ -417,7 +419,7 @@ function openCam(c, pinned) {
   const nowLive = () => { startAt = null; video.playbackRate = 1; el.querySelector("[data-c=fast]").textContent = "1배속"; bar.hidden = true; el.querySelector("[data-c=past]").textContent = "되감기"; note.hidden = false; note.textContent = "영상 연결 중"; video.removeAttribute("crossorigin"); const c = cams.find(x => x[0] === name && x[1] === la); video.src = c ? c[3] : url; };
   el.onclick = e => { e.stopPropagation(); const f = e.target.closest("[data-c=fast]"); if (f) { video.playbackRate = video.playbackRate === 1 ? 4 : video.playbackRate === 4 ? 8 : 1; f.textContent = `${video.playbackRate}배속`; return; } if (e.target.closest("[data-c=past]")) { if (cards.has(key)) cards.get(key).pinned = true; return startAt === null ? past() : nowLive(); } const b = e.target.closest("[data-c]"); if (!b) return; if (b.dataset.c === "close") { hidden.add(key); return closeCam(key); } if (!working) spotted(la, lo, shown(), name); };
   for (const x of ["mousedown", "dblclick", "wheel"]) el.addEventListener(x, e => { if (x !== "wheel") e.stopPropagation(); });
-  cards.set(key, { marker: new maplibregl.Marker({ element: el, anchor: "bottom", offset: [0, -8] }).setLngLat([lo, la]).addTo(map), video, pinned, la, lo, past }); video.src = url;
+  cards.set(key, { marker: new maplibregl.Marker({ element: el, anchor: "bottom", offset: [0, -8] }).setLngLat([lo, la]).addTo(map), video, pinned, la, lo, past }); if (url) video.src = url; else note.textContent = "ITS 키를 넣으면 영상이 나옵니다";
 }
 const hidden = new Set();
 function placeCams() {
