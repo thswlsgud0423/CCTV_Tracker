@@ -1,9 +1,9 @@
 """포위망 도구 서버. 화면을 띄우고, its_key.txt 의 키로 ITS 실시간 교통을 받는다. 월 호출 한도가 있어
 화면이 열려 있을 때만 10분마다 받는다 (한 번에 12회 호출).
 사용법: python server.py [--no-open]              이 컴퓨터에서만 열린다 (127.0.0.1)
-       python server.py --phone 이컴퓨터주소      그 주소로 휴대폰 접속도 받는다. 처음 뜨는 접속 코드가 든 링크로만 들어올 수 있다
+       python server.py --phone [주소]           이 컴퓨터의 주소로 휴대폰 접속도 받는다(HTTPS). 처음 뜨는 접속 코드가 든 링크로만 들어올 수 있다
 추적 위치가 드러나지 않도록 교통 자료는 항상 지역 전체를 요청하고, 키는 화면이나 기록에 남기지 않는다."""
-import gzip, hmac, json, os, secrets, sys, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser
+import gzip, hashlib, hmac, json, os, secrets, shutil, socket, ssl, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +38,19 @@ def code():
             f.write(secrets.token_urlsafe(16))
     with open(p, encoding="ascii") as f:
         return f.read().strip()
+
+
+def cert(at):
+    """휴대폰과의 통신을 암호화할 인증서. 이 컴퓨터에서 직접 만들어 휴대폰에 처음 한 번 경고가 뜬다. (인증서, 열쇠, 지문)"""
+    c, k = (os.path.join(HERE, "data", "saved", f"phone_{at}_{x}.pem") for x in ("cert", "key"))
+    if not (os.path.exists(c) and os.path.exists(k)):
+        tool = next((p for p in (shutil.which("openssl"), r"C:\Program Files\Git\usr\bin\openssl.exe", r"C:\Program Files\Git\mingw64\bin\openssl.exe") if p and os.path.exists(p)), None)
+        if not tool:
+            sys.exit("인증서를 만들 openssl 이 없습니다. Git for Windows 를 설치하면 함께 들어 있습니다.")
+        subprocess.run([tool, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", k, "-out", c, "-days", "365", "-subj", "/CN=cordon", "-addext", f"subjectAltName=IP:{at}"], check=True, capture_output=True)
+    with open(c, encoding="ascii") as f:
+        mark = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest().upper()
+    return c, k, " ".join(mark[i:i + 4] for i in range(0, 64, 4))
 
 
 PUBLIC = {"/data/graph.json", "/data/places.json", "/data/narrow.json"}
@@ -314,7 +327,7 @@ class Handler(SimpleHTTPRequestHandler):
             key = urllib.parse.parse_qs(u.query).get("code", [""])[0]
             if self.command == "GET" and u.path == "/" and hmac.compare_digest(key.encode(), PHONE["code"].encode()):
                 self.send_response(303)  # 코드를 쿠키로 옮기고 주소창에서 지운다
-                self.send_header("Set-Cookie", f"phone={PHONE['code']}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800")
+                self.send_header("Set-Cookie", f"phone={PHONE['code']}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=604800")
                 self.send_header("Location", "/")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -334,7 +347,7 @@ class Handler(SimpleHTTPRequestHandler):
         size = int(self.headers.get("Content-Length") or 0)
         if not self.allowed():
             return
-        if self.headers.get("Origin") != "http://" + self.headers.get("Host"):
+        if self.headers.get("Origin") != ("http://" if self.server.server_address[0] == "127.0.0.1" else "https://") + self.headers.get("Host"):
             return self.send_error(403)
         if self.path == "/api/archive":
             with LOCK:
@@ -458,11 +471,23 @@ if __name__ == "__main__":
     threading.Thread(target=traffic_loop, daemon=True).start()
     if "--phone" in sys.argv:
         at = (sys.argv[sys.argv.index("--phone") + 1:] or [""])[0]
-        if not at or at.startswith("-") or at in ("0.0.0.0", "127.0.0.1"):
-            sys.exit("--phone 뒤에 휴대폰이 접속할 이 컴퓨터의 주소를 적으세요. 예: --phone 100.101.102.103")
+        if not at or at.startswith("-"):  # 주소를 안 적으면 인터넷에 연결된 이 컴퓨터의 주소를 쓴다 (실제로 보내는 것은 없다)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as x:
+                x.connect(("8.8.8.8", 53))
+                at = x.getsockname()[0]
+        if at in ("0.0.0.0", "127.0.0.1"):
+            sys.exit("--phone 뒤에는 휴대폰이 접속할 이 컴퓨터의 주소를 적으세요.")
         PHONE.update(host=f"{at}:{PORT}", code=code())
-        threading.Thread(target=ThreadingHTTPServer((at, PORT), Handler).serve_forever, daemon=True).start()
-        print(f"휴대폰 링크 (이 링크를 가진 사람은 누구나 들어옵니다): http://{at}:{PORT}/?code={PHONE['code']}", flush=True)
+        c, k, mark = cert(at)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.load_cert_chain(c, k)
+        phone = ThreadingHTTPServer((at, PORT), Handler)
+        phone.daemon_threads = True
+        phone.socket = tls.wrap_socket(phone.socket, server_side=True, do_handshake_on_connect=False)  # 암호 맞추기는 접속마다 따로 해서 한 접속이 전체를 막지 못한다
+        phone.handle_error = lambda *a: None  # 인터넷에서 오는 잘못된 접속은 조용히 끊는다
+        threading.Thread(target=phone.serve_forever, daemon=True).start()
+        print(f"휴대폰 링크 (이 링크를 가진 사람은 누구나 들어옵니다): https://{at}:{PORT}/?code={PHONE['code']}\n인증서 지문 SHA-256: {mark}", flush=True)
     print(f"http://127.0.0.1:{PORT}  (끄려면 Ctrl+C)", flush=True)
     if "--no-open" not in sys.argv:
         webbrowser.open(f"http://127.0.0.1:{PORT}")
