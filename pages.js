@@ -8,8 +8,15 @@ window.PAGES = true;
   const reply = (x, status = 200) => new Response(JSON.stringify(x), { status, headers: { "Content-Type": "application/json" } });
   let fixed = null, sample = null, list = null, at = 0, told = false;
   const names = () => fixed || (fixed = real("data/cams.json").then(r => r.json()).then(L => L.map(c => [...c, ""])));
+  // 전용 링크(#k=...)로 열면 암호화된 키를 풀어 이 기기에 저장하고 주소창에서 지운다. # 뒤는 어느 서버로도 전송되지 않는다
+  const bytes = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+  const opened = (async () => {
+    const k = /^#k=([\w-]{43})$/.exec(location.hash); if (!k) return; history.replaceState(null, "", location.pathname);
+    try { const x = await real("data/key.json", { cache: "no-store" }).then(q => q.json()), raw = bytes(k[1].replace(/-/g, "+").replace(/_/g, "/") + "="); const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]); localStorage.setItem(KEY, new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(x.iv) }, key, bytes(x.ct)))); }
+    catch { setTimeout(() => say("링크가 맞지 않아 CCTV 키를 풀지 못했습니다.", true, 0), 4000); }
+  })();
   async function cctv(fresh) {                         // 영상 주소는 키가 있어야 나온다. 어디를 찾는지 드러나지 않게 늘 지역 전체를 요청한다
-    const key = localStorage.getItem(KEY); if (!key) return names();
+    await opened; const key = localStorage.getItem(KEY); if (!key) return names();
     if (list && Date.now() - at < (fresh ? 6e4 : 12e5)) return list; at = Date.now();
     try {
       const out = new Map(); for (const type of ["ex", "its"]) { const q = new URLSearchParams({ apiKey: key, type, cctvType: 4, minX: BOX[1], maxX: BOX[3], minY: BOX[0], maxY: BOX[2], getType: "json" }), r = await real("https://openapi.its.go.kr:9443/cctvInfo?" + q, { referrerPolicy: "no-referrer", credentials: "omit" }).then(x => x.json());
