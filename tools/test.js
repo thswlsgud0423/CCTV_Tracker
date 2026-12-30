@@ -30,9 +30,9 @@ function escapeAll(src, t0, B, small, posts) {
 const blocks = ps => new Map(ps.map(p => [p.k, Math.min(p.arrive ?? Infinity, p.cop ? p.cop.arrive : Infinity)]));
 const c = C[process.argv[2] || '광주'], o = { lat: c[0], lon: c[1], gap: 10, prep: 15, pprep: 4, cops: +(process.argv[3] || 4), inner: 20, fug: 1.1, arm: .85 };
 const r = e.start({ ...o, teams: 90 }), src = e.nearest(c[0], c[1]);
-ok('모든 길목이 60분 범위 바깥', r.posts.every(p => p.enemy >= 60));
+ok('모든 길목이 60분 범위 바깥', r.posts.every(p => p.extra || p.enemy >= 60));
 ok('한 팀은 한 길목만', new Set(r.posts.filter(p => p.team !== null).map(p => p.team)).size === r.posts.filter(p => p.team !== null).length);
-ok('길목을 모두 시한에 막으면 탈출 불가', escapeTime(src, -10, new Map(r.posts.map(p => [p.k, 60]))) === Infinity, r.need + '곳');
+ok('길목을 모두 시한에 막으면 탈출 불가', escapeTime(src, -10, new Map(r.posts.filter(p => !p.extra).map(p => [p.k, 60]))) === Infinity, r.need + '곳');
 const miss = r.posts.filter(p => Math.min(p.arrive ?? 1e9, p.cop ? p.cop.arrive : 1e9) > p.enemy).length;
 ok('실제 도착 시각 기준: 못 막은 길목이 없으면 탈출 불가, 있으면 탈출 가능', (escapeTime(src, -10, blocks(r.posts)) === Infinity) === (miss === 0), `못 막음 ${miss}`);
 const s0 = e.snapshot(), few = e.start({ ...o, teams: 20 }); ok('20팀이면 빈틈 또는 부분 차단으로 표시', few.partial ? few.partial.need > 20 && few.partial.pct <= 100 : few.posts.filter(p => p.team === null).length === few.need - 20, `필요 ${few.need}`);
@@ -44,7 +44,7 @@ e.restore(s0); let prev = r.need, prevPosts = r.posts;
   if (x.small) { const no = x.small.filter(s => !s.ok).length, sr = e.nearest(c[j], c[j + 1]);
     ok(`  좁은 길 포함: 탈출 ${no || x.holes ? '가능(못 막는 길 표시됨)' : '불가'}`, (escapeAll(sr, t, blocks(x.posts), x.small, x.posts) === Infinity) === (no + x.holes === 0), `좁은 길 ${x.small.length}곳(${x.small.reduce((a, s) => a + s.ways, 0)}갈래), 못 막음 ${no}, 군 ${x.small.filter(s => s.team !== undefined).length}팀`);
     ok('  좁은 길을 안 막으면 탈출 가능(시험이 살아 있음)', x.small.length === 0 || escapeAll(sr, t, blocks(x.posts), [], x.posts) < Infinity); }
-  ok('  유력 경로 3~5곳', x.partial || x.same || x.likely.top.length >= 3 && x.likely.top.length <= 5, `합 ${x.likely.sum.toFixed(0)}% 방향 ${x.heading} ` + x.likely.top.map(q => q.p.toFixed(0)).join('/'));
+  ok('  유력 경로 3~5곳', x.partial || x.same || (x.likely.top.length >= 3 || x.likely.sum >= 90) && x.likely.top.length <= 5, `합 ${x.likely.sum.toFixed(0)}% 방향 ${x.heading} ` + x.likely.top.map(q => q.p.toFixed(0)).join('/'));
   if (!x.partial) { const was = new Map((prevPosts || []).map(p => [p.team, p.k])); ok('  유지 팀은 같은 길목 그대로', x.posts.every(p => !p.stay || p.team === null || was.get(p.team) === p.k)); }
   prevPosts = x.posts; prev = x.need; ok('  도착이 출발보다 빠른 팀 없음', x.posts.every(p => p.depart === null || p.arrive >= p.depart - 1e-6)); });
 const before = e.snapshot().posts, a = e.advance(135);

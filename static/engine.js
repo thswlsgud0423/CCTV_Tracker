@@ -98,16 +98,19 @@ function createEngine(g, places, nar) {
 
   function rng(a) { return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
   // 도로 선호를 흔들어 만든 도주 경로 표본. 길목의 중요도와 경찰 선점 위치를 정하는 데 쓴다
-  function sampleRoutes(src, isOut, D, near, trees = 14, per = 60, seed = 7, head = null) {
-    const r = rng(seed), W = new Float64Array(M), dst = [], R = []; for (let i = 0; i < N; i++) if (isOut[i] && D[i] < near && (!head || r() < Math.exp(1.6 * (Math.cos(bearing(src, i) - head) - 1)))) dst.push(i);   // 진행 방향 쪽을 더 많이 뽑는다
-    if (!dst.length) return R;
+  // aim: 진행 방향을 확인한 포착. { k: 달리던 구간, to: 목적지 후보의 무게, head: 앞길 방위 }
+  function sampleRoutes(src, isOut, D, near, trees = 14, per = 60, seed = 7, aim = null) {
+    const r = rng(seed), W = new Float64Array(M), dst = [], R = []; for (let i = 0; i < N; i++) if (isOut[i] && D[i] < near && (!aim || r() < aim.to(i))) dst.push(i);
+    if (!dst.length) return R; const k0 = aim && aim.k != null ? aim.k : -1, root = k0 < 0 ? src : to[k0], back = k0 < 0 ? undefined : edgeMin.get(to[k0] * N + from[k0]);
+    // 8분 달린 뒤 앞길 쪽에 있는 경로를 많이, 되돌아간 경로는 드물게 남긴다
+    const keeps = p => { if (!aim || aim.head == null) return true; let x = 0, v = root; for (const k of p) { x += w[k]; v = to[k]; if (x > 8) break; } return v === root || r() < Math.exp(2.2 * (Math.cos(bearing(root, v) - aim.head) - 1)); };
     for (let a = 0; a < trees; a++) {
       const like = [.8, .8, .9, 1, 1.1].map(x => x * (.7 + .6 * r())), nm = Float64Array.from(g.names, () => .7 + .8 * r());
-      for (let k = 0; k < M; k++) W[k] = w[k] * like[cls[k]] * nm[g.e[6 * k + 5]];
-      const { via } = dijkstra([[src, 0]], 1, near * 2.5, W);
-      for (let b = 0; b < per; b++) R.push(pathTo(via, dst[Math.floor(r() * dst.length)]));
+      for (let k = 0; k < M; k++) W[k] = w[k] * like[cls[k]] * nm[g.e[6 * k + 5]]; if (back !== undefined) W[back] += 15;   // 바로 유턴하는 일은 드물다
+      const { via } = dijkstra([[root, 0]], 1, near * 2.5, W);
+      for (let b = 0, n = 0; b < per * (aim ? 8 : 1) && n < per; b++) { const p = pathTo(via, dst[Math.floor(r() * dst.length)]); if (!p.length || !keeps(p)) continue; if (k0 >= 0 && src === from[k0]) p.unshift(k0); R.push(p); n++; }
     }
-    return R.filter(p => p.length);
+    return R;
   }
   const bearing = (a, b) => Math.atan2((lon[b] - lon[a]) * Math.cos(lat[a] * Math.PI / 180), lat[b] - lat[a]);
   // 유력 경로: 표본 경로가 많이 지나는 길목 3~5곳과 그 대표 경로
@@ -119,29 +122,37 @@ function createEngine(g, places, nar) {
       res.push({ k, p, line: xy }); sum += p; }
     return { top: res, sum };
   }
+  // 앞길에서 가장 먼저 만날 법한 차단 길목: 표본 경로가 처음 걸리는, 도주자보다 먼저 막는 길목 가운데 가장 많은 곳. t: 도주자가 가장 빨리 닿는 시각
+  function meet(posts, R, D) {
+    const ok = new Map(posts.filter(p => Math.min(p.arrive ?? INF, p.cop ? p.cop.arrive : INF) <= D[from[p.k]]).map(p => [p.k, 0])); for (const path of R) for (const k of path) if (ok.has(k)) { ok.set(k, ok.get(k) + 1); break; }
+    let b = -1, m = 0; for (const [k, n] of ok) if (n > m) { m = n; b = k; } if (b < 0) return null; const d = describe(b); return { k: b, town: d.town, road: d.road, t: D[from[b]], pct: m / R.length * 100 };
+  }
+  const through = (k, R) => R.filter(p => p.includes(k)).length / Math.max(1, R.length) * 100;
   function shares(cut, R) {                           // 표본 경로가 포위망에서 처음 만나는 길목의 비율(%)
     const c = new Map(cut.map(k => [k, 0])); let n = 0;
     for (const p of R) for (const k of p) if (c.has(k)) { c.set(k, c.get(k) + 1); n++; break; }
     return cut.map(k => (c.get(k) + (cls[k] <= 1 ? .5 : cls[k] === 2 ? .3 : .1)) / Math.max(1, n) * 100);
   }
 
-  // 도주자보다 2분 넘게 먼저 닿는 길목 가운데, 아직 안 끊긴 표본 경로를 가장 많이 끊는 곳부터 고른다. army, car: [번호, 도착 시각표]
-  // opt.holds: 이미 막고 있는 길목. 진행 방향에 있는(경로를 2% 넘게 혼자 끊는) 팀은 6% 이상 더 끊을 때만 옮긴다. opt.few: 최대 개수
+  // 도주자보다 2분 넘게 먼저 닿는 길목 가운데, 유력 경로를 가장 많이 그리고 가장 일찍 끊는 곳부터 고른다. army, car: [번호, 도착 시각표]
+  // 경로 하나를 새로 끊으면 0.5점, 빨리 만날수록 1점까지 더 준다. 그래서 멀리서 이미 막은 경로도 앞에서 더 일찍 잡을 수 있으면 쉬는 팀을 보낸다
+  // opt.t: 지금 시각. opt.holds: 이미 막고 있는 길목. 막는 데 쓸모 있는 팀은 6% 이상 더 나아질 때만 옮긴다. opt.few: 최대 개수
   function ahead(R, D, army, car, opt = {}) {
-    const on = new Map(); R.forEach((path, i) => { for (const k of new Set(path)) { if (!on.has(k)) on.set(k, []); on.get(k).push(i); } });
-    const cover = new Int32Array(R.length), usedT = new Set(), usedC = new Set(), pick = [], ks = [...on.keys()], n = new Map(), atT = new Map(), atC = new Map();
-    for (const h of opt.holds || []) { for (const i of on.get(h.k) || []) cover[i]++; if (h.x >= 0) atT.set(h.x, h); else if (h.c >= 0) atC.set(h.c, h); }
-    const loss = h => { if (!h) return 0; let c = 0; for (const i of on.get(h.k) || []) if (cover[i] === 1) c++; return c + R.length * (c > R.length * .02 ? .06 : .01); }, floor = Math.max(3, R.length * (opt.few ? .05 : .01));
+    const t = opt.t || 0, on = new Map(); R.forEach((path, i) => { for (const k of new Set(path)) { if (!on.has(k)) on.set(k, []); on.get(k).push(i); } });
+    const val = k => 1 - .5 * Math.min(1, Math.max(0, D[from[k]] - t) / 60), top = new Float64Array(R.length), on2 = R.map(() => []), usedT = new Set(), usedC = new Set(), pick = [], ks = [...on.keys()], n = new Map(), atT = new Map(), atC = new Map();
+    const best = i => { let m = 0; for (const h of on2[i]) if (h.v > m) m = h.v; top[i] = m; }, put = h => { h.v = val(h.k); for (const i of on.get(h.k) || []) { on2[i].push(h); if (h.v > top[i]) top[i] = h.v; } }, drop = h => { for (const i of on.get(h.k) || []) { on2[i].splice(on2[i].indexOf(h), 1); best(i); } };
+    for (const h0 of opt.holds || []) { const h = { ...h0 }; put(h); if (h.x >= 0) atT.set(h.x, h); else if (h.c >= 0) atC.set(h.c, h); }
+    const loss = h => { if (!h) return 0; let c = 0; for (const i of on.get(h.k) || []) if (top[i] === h.v) { let m = 0; for (const q of on2[i]) if (q !== h && q.v > m) m = q.v; c += h.v - m; } return c + R.length * (c > R.length * .02 ? .06 : .01); }, floor = Math.max(2, R.length * .008);
     while (pick.length < (opt.few || 60)) {
-      for (const k of ks) { let c = 0; for (const i of on.get(k)) if (!cover[i]) c++; n.set(k, c); }
+      for (const k of ks) { const v = val(k); let c = 0; for (const i of on.get(k)) if (v > top[i]) c += v - top[i]; n.set(k, c); }
       const lt = new Map(army.filter(([i]) => !usedT.has(i)).map(([i]) => [i, loss(atT.get(i))])), lc = new Map(car.filter(([i]) => !usedC.has(i)).map(([i]) => [i, loss(atC.get(i))]));
-      const ord = ks.filter(k => n.get(k) >= floor).sort((a, b) => n.get(b) - n.get(a) || cls[a] - cls[b] || D[from[b]] - D[from[a]]); let got = null, net = floor - 1e-9;
+      const ord = ks.filter(k => n.get(k) >= floor).sort((a, b) => n.get(b) - n.get(a) || cls[a] - cls[b] || D[from[a]] - D[from[b]]); let got = null, net = floor - 1e-9;
       for (const k of ord) { if (n.get(k) <= net) break; const v = from[k], due = D[v] - 2; let m = net, a = INF, x = -1, c = -1;
         for (const [i, X] of army) if (lt.has(i) && X[v] <= due) { const g = n.get(k) - lt.get(i); if (g > m || (g === m && x >= 0 && X[v] < a)) { m = g; a = X[v]; x = i; } }
         if (x < 0) for (const [i, X] of car) if (lc.has(i) && X[v] <= due) { const g = n.get(k) - lc.get(i); if (g > m || (g === m && c >= 0 && X[v] < a)) { m = g; a = X[v]; c = i; } }
         if (x >= 0 || c >= 0) { net = m; got = { k, a, x, c }; } }
-      if (!got) break; const h = got.x >= 0 ? atT.get(got.x) : atC.get(got.c); if (h) for (const i of on.get(h.k) || []) cover[i]--;
-      if (got.x >= 0) { usedT.add(got.x); atT.delete(got.x); } else { usedC.add(got.c); atC.delete(got.c); } for (const i of on.get(got.k)) cover[i]++; pick.push(got);
+      if (!got) break; const h = got.x >= 0 ? atT.get(got.x) : atC.get(got.c); if (h) drop(h);
+      if (got.x >= 0) { usedT.add(got.x); atT.delete(got.x); } else { usedC.add(got.c); atC.delete(got.c); } put(got); pick.push(got);
     }
     return pick;
   }
@@ -359,16 +370,18 @@ function createEngine(g, places, nar) {
     if (!posts.every(inTime)) {
       const R2 = sampleRoutes(src, outside(D, 120), D, 150, 10, 60), hit = ps => R2.length ? R2.filter(path => path.some(k => ps.has(k))).length / R2.length * 100 : 0;
       const a = hit(new Set(posts.filter(inTime).map(p => p.k))), free = () => posts.forEach(p => { if (p.cop) cops.find(c => c.id === p.cop.id).busy = false; });
-      const pick = ahead(R2, D, teams.map((x, i) => [i, run[x.unit].D]), cops.map((c, i) => [i, prun[c.st].D]).filter(([i]) => !cops[i].busy || posts.some(p => p.cop && p.cop.id === cops[i].id))), b = hit(new Set(pick.map(p => p.k)));
+      const pick = ahead(R2, D, teams.map((x, i) => [i, run[x.unit].D]), cops.map((c, i) => [i, prun[c.st].D]).filter(([i]) => !cops[i].busy || posts.some(p => p.cop && p.cop.id === cops[i].id)), { t: 0 }), b = hit(new Set(pick.map(p => p.k)));
       if (pick.length && b > a + 5) { free(); posts = pick.map(({ k, a, x, c }) => { if (c >= 0) cops[c].busy = true; return post(k, { share: 0, due: D[from[k]], enemy: D[from[k]], team: x >= 0 ? x : null, arrive: x >= 0 ? a : null, cop: c >= 0 ? { id: cops[c].id, arrive: a } : undefined, depart: x >= 0 ? at + units[teams[x].unit].prep : null, est: x >= 0 && guess(run[teams[x].unit].via, from[k]) }); }); partial = { pct: b, fresh: pick.length }; }
       else if (a < 5) { posts = posts.filter(p => p.team !== null || p.cop); partial = { pct: a, fresh: 0 }; }              // 아무도 앞지를 수 없다: 유력한 길목 쪽으로 미리 보내 둔다
       if (partial) { partial.need = need0; partial.R = R2; partial.sh = shares(posts.map(p => p.k), R2); posts.forEach((p, i) => { p.share = partial.sh[i]; }); }
     }
+    // 완전히 둘러싸고 남은 팀은 기지에 두지 않고, 안쪽 유력 길목에 보내 포위망에 닿기 전에 잡는다
+    if (!partial && posts.every(inTime)) { const used = new Set(posts.map(p => p.team)); for (const { k, a, x } of ahead(R, D, teams.map((x, i) => [i, run[x.unit].D]).filter(([i]) => !used.has(i)), [], { t: 0, few: 15, holds: posts.map(p => ({ k: p.k, x: -1, c: -1 })) })) posts.push(post(k, { share: through(k, R), due: D[from[k]], enemy: D[from[k]], team: x, arrive: a, depart: at + units[teams[x].unit].prep, est: guess(run[teams[x].unit].via, from[k]), extra: true })); }
     for (const p of posts) if (p.team !== null) { const r = run[teams[p.team].unit]; teams[p.team].legs.push(leg(r.via, r.D, from[p.k])); }
-    S = { o, src, D, seen0: -o.gap, R: partial ? partial.R : R, teams, small: [], cops: cops.filter(c => !hubs.some(h => h.team === c.id)).map(c => ({ id: c.id, st: c.st, node: police[c.st].node })), inside: cut.side, releaseAt: 0, pending: [], partial: !!partial }; S.posts = posts;
+    S = { o, src, D, D0: D, seen0: -o.gap, R: partial ? partial.R : R, teams, small: [], cops: cops.filter(c => !hubs.some(h => h.team === c.id)).map(c => ({ id: c.id, st: c.st, node: police[c.st].node })), inside: cut.side, releaseAt: 0, pending: [], partial: !!partial }; S.posts = posts;
     for (const e of early) { const c = S.cops.find(c => c.id === e.team); if (c) { c.node = from[e.k]; c.ready = e.arrive; } }
     for (const p of posts) if (p.cop) { const c = S.cops.find(c => c.id === p.cop.id); if (c) { c.node = from[p.k]; c.ready = p.cop.arrive; } }
-    return { kind: "start", t: 0, small: null, partial: partial && { pct: partial.pct, need: need0, fresh: partial.fresh }, likely: partial ? likely(posts.map(p => p.k), partial.sh, partial.R, true) : likely(cut.cut, sh, R), wait: [], releaseAt: 0, need: posts.length, posts, teams, hubs, early, caught: (1 - left.size / Math.max(1, R.length)) * 100, modes: modes(src, D, T, o.gap, fug), grid: grid(D), area: area(cut.side), gridMeta: { GX, GY, X0, Y0, SX, SY },
+    return { kind: "start", t: 0, small: null, partial: partial && { pct: partial.pct, need: need0, fresh: partial.fresh }, likely: partial ? likely(posts.map(p => p.k), partial.sh, partial.R, true) : likely(cut.cut, sh, R), wait: [], releaseAt: 0, need: posts.filter(p => !p.extra).length, posts, teams, hubs, early, caught: (1 - left.size / Math.max(1, R.length)) * 100, modes: modes(src, D, T, o.gap, fug), grid: grid(D), area: area(cut.side), gridMeta: { GX, GY, X0, Y0, SX, SY },
       site: { lat: lat[src], lon: lon[src] }, units, police, done: Math.max(0, ...posts.filter(p => p.arrive !== null).map(p => p.arrive)) };
   }
 
@@ -443,9 +456,15 @@ function createEngine(g, places, nar) {
     const { o, teams, cops } = S, back = S.src, { src, D } = flee(la, lo, t - lag, way), order = 5, site = { lat: lat[src], lon: lon[src] };
     const head = way && way.head != null ? way.head : dist(lat[back], lon[back], lat[src], lon[src]) > 2 ? bearing(back, src) : null;   // 확인한 진행 방향, 없으면 지난 확인 위치에서 온 방향
     const toward = v => head === null ? 0 : Math.cos(bearing(src, v) - head);                                                           // 1: 진행 방향, -1: 반대쪽
+    // 앞길: 카메라가 비춘 길을 8분 따라간 곳의 방위. 목적지: 첫 위치에서 지금 위치를 거쳐 가면 크게 돌아가는 곳은 드물게 본다 (일부러 꺾는 경우를 위해 0은 아니다)
+    const k1 = way && way.head != null && way.k != null ? way.k : null; let tip = -1, run8 = 0; if (k1 !== null) straight(k1, 25, j => { if (j !== k1 && run8 < 8) { tip = to[j]; run8 += w[j]; } });
+    const front = k1 !== null && tip >= 0 && dist(lat[to[k1]], lon[to[k1]], lat[tip], lon[tip]) > 1 ? bearing(to[k1], tip) : head, D0 = S.D0, moved0 = D0[src] - D0[S.src0 ?? back] > 5;
+    const aim = head === null ? null : { k: k1, head: front, to: i => { const turn = Math.exp(.8 * (Math.cos(bearing(src, i) - front) - 1)); return moved0 && D0[i] < INF ? turn * (.12 + .88 * Math.exp(-Math.max(0, D0[src] - D0[i] + D[i] - (t - lag) - 2) / 8)) : turn; } };
     const old = [...S.posts, ...(t < S.releaseAt ? S.pending : [])].filter(p => p.team !== null), escaped = !S.inside[src], postOf = new Map(old.map(p => [p.team, p]));
     const here = teams.map(x => where(t, x));
-    const run = here.map(([v, a], i) => { const r = dijkstra([[v, a + order]], o.arm, t + 90, wa), p = postOf.get(i); if (p) r.D[from[p.k]] = Math.max(t, p.arrive); return r; });   // 지금 자리를 지키면 이동이 없다
+    const same = new Map(), go = (v, a) => { const q = v + "|" + a; if (!same.has(q)) same.set(q, dijkstra([[v, a]], o.arm, t + 90, wa)); return same.get(q); };   // 같은 곳에서 함께 떠나는 팀은 한 번만 계산한다
+    const run = here.map(([v, a], i) => { let r = go(v, a + order); const p = postOf.get(i); if (p) { r = { ...r, D: r.D.slice() }; } if (p) r.D[from[p.k]] = Math.max(t, p.arrive); return r; });   // 지금 자리를 지키면 이동이 없다
+    const leaves = (x, k) => Math.min(here[x][1] + order, run[x].D[from[k]]);   // 같은 교차로의 옆길로 옮길 때는 따로 출발하지 않는다
     const before = cops.map(c => [c.node, c.ready]);
     const spots = [...new Set(cops.filter(c => !(c.ready > t)).map(c => c.node))].filter(v => D[v] < t + 60), crun = new Map(spots.map(v => [v, dijkstra([[v, t + 2]], SIREN, t + 45, wa).D]));                  // 경찰은 2분 뒤 출발
     const bar = new Set(S.out); for (const s of S.small) if (s.team !== undefined && s.at >= 0 && D[s.at] < t + 25) bar.add(s.team);                             // 좁은 길을 막는 군 팀은 도주자가 곧 닿을 수 있으면 움직이지 않는다
@@ -507,39 +526,44 @@ function createEngine(g, places, nar) {
     // 완전히 둘러쌀 수 없을 때: 도주자보다 먼저 닿는 길목 가운데 유력 경로를 가장 많이 끊는 곳부터 막는다
     function intercept() {
       bar.clear(); bar0.forEach(i => bar.add(i));          // 앞 계산에서 잠시 뺀 팀을 되돌린다
-      const T = outside(D, t + 60), R = sampleRoutes(src, T, D, t + 85, 10, 60, 7, head); if (!R.length) return null;
+      const T = outside(D, t + 60), R = sampleRoutes(src, T, D, t + 85, 10, 60, 7, aim); if (!R.length) return null;
       const holdAll = closed ? S.posts : ringPosts, shut = closed;                   // 기존 포위망이 아직 닫혀 있으면 그 팀은 빼지 않는다
-      const fixed = new Set(shut ? S.posts.map(p => p.team) : []), fixedCop = new Set(shut ? S.posts.filter(p => p.cop).map(p => p.cop.id) : []);
+      const fixed = new Set(shut ? S.posts.filter(p => !p.extra).map(p => p.team) : []), fixedCop = new Set(shut ? S.posts.filter(p => p.cop).map(p => p.cop.id) : []);
       const army = run.map((x, i) => [i, x.D]).filter(([i]) => !bar.has(i) && !fixed.has(i)), car = cops.map((c, i) => [i, crun.get(c.node)]).filter(([i, X]) => X && !(cops[i].ready > t) && !fixedCop.has(cops[i].id));
-      const pick = ahead(R, D, army, car, shut ? { few: 4 } : { holds: ringPosts.filter(p => held.has(p.k)).map(p => ({ k: p.k, x: heldT.has(p.team) ? p.team : -1, c: p.cop ? cops.findIndex(c => c.id === p.cop.id) : -1 })) }), usedT = new Set(pick.filter(p => p.x >= 0).map(p => p.x)), usedC = new Set(pick.filter(p => p.c >= 0).map(p => p.c));
+      const pick = ahead(R, D, army, car, shut ? { t, few: 8, holds: S.posts.filter(p => !p.extra || held.has(p.k)).map(p => ({ k: p.k, x: p.extra && heldT.has(p.team) ? p.team : -1, c: -1 })) } : { t, holds: ringPosts.filter(p => held.has(p.k)).map(p => ({ k: p.k, x: heldT.has(p.team) ? p.team : -1, c: p.cop ? cops.findIndex(c => c.id === p.cop.id) : -1 })) }), usedT = new Set(pick.filter(p => p.x >= 0).map(p => p.x)), usedC = new Set(pick.filter(p => p.c >= 0).map(p => p.c));
       const usedId = new Set([...usedC].map(i => cops[i].id)), have = new Set(pick.map(p => p.k)), keep = holdAll.map(p => ({ ...p, team: p.team !== null && (usedT.has(p.team) || bar.has(p.team)) ? null : p.team, cop: p.cop && usedId.has(p.cop.id) ? null : p.cop })).filter(p => (p.team !== null || p.cop) && !have.has(p.k)).map(p => ({ ...p, arrive: p.team === null ? null : p.arrive, stay: true, extra: shut && !!p.extra, hold: false, depart: null, due: firstAt(p) > D[from[p.k]] ? D[from[p.k]] : null, enemy: D[from[p.k]] < INF ? D[from[p.k]] : null }));
       const fresh = pick.map(({ k, a, x, c }) => { const cop = c >= 0 ? { id: cops[c].id, arrive: a, x: c } : null, stay = x >= 0 && postOf.has(x) && postOf.get(x).k === k; if (cop) { cops[c].node = from[k]; cops[c].ready = a; }
-        return post(k, { due: D[from[k]], enemy: D[from[k]], team: x >= 0 ? x : null, arrive: x >= 0 ? a : null, depart: x < 0 || stay ? null : here[x][1] + order, stay, cop, hold: false, extra: shut, est: x >= 0 && !stay && guess(run[x].via, from[k]) }); });
+        return post(k, { due: D[from[k]], enemy: D[from[k]], team: x >= 0 ? x : null, arrive: x >= 0 ? a : null, depart: x < 0 || stay ? null : leaves(x, k), stay, cop, hold: false, extra: shut, est: x >= 0 && !stay && guess(run[x].via, from[k]) }); });
       for (const p of fresh) if (p.team !== null && !p.stay) teams[p.team].legs.push(leg(run[p.team].via, run[p.team].D, from[p.k]));
       const posts = [...fresh, ...keep], ok = new Set(posts.filter(p => firstAt(p) <= (p.enemy ?? INF)).map(p => p.k)), hit = R.filter(path => path.some(k => ok.has(k))).length / R.length * 100;
-      if (best) { const f = i => Math.min(best.ofP[i] >= 0 ? best.cost[best.ofP[i]][i] : INF, best.cop.has(i) ? best.cop.get(i).arrive : INF), sh = shares(best.c.cut, sampleRoutes(src, best.isT, D, t + best.H + 25, 10, 60, 7, head)), all = sh.reduce((a, b) => a + b, 0) || 1; if (!shut && sh.reduce((a, b, i) => a + (f(i) <= best.enemy[i] ? b : 0), 0) / all * 100 >= hit) { undo(); return null; } }
+      if (best) { const f = i => Math.min(best.ofP[i] >= 0 ? best.cost[best.ofP[i]][i] : INF, best.cop.has(i) ? best.cop.get(i).arrive : INF), sh = shares(best.c.cut, sampleRoutes(src, best.isT, D, t + best.H + 25, 10, 60, 7, aim)), all = sh.reduce((a, b) => a + b, 0) || 1; if (!shut && sh.reduce((a, b, i) => a + (f(i) <= best.enemy[i] ? b : 0), 0) / all * 100 >= hit) { undo(); return null; } }
       function undo() { for (const p of fresh) { if (p.team !== null && !p.stay) teams[p.team].legs.pop(); if (p.cop) { cops[p.cop.x].node = before[p.cop.x][0]; cops[p.cop.x].ready = before[p.cop.x][1]; } } }
       const sh = shares(posts.map(p => p.k), R); posts.forEach((p, i) => { p.share = sh[i]; }); const isS = new Uint8Array(N); for (let i = 0; i < N; i++) if (D[i] < t + 30) isS[i] = 1; const full = minCut(isS, T, () => 10), side = shut ? S.inside : Uint8Array.from(D, d => d < t + 60 ? 1 : 0), done = Math.max(t, ...posts.map(firstAt).filter(isFinite));
       Object.assign(S, { posts, src, D, R, seen0: t - lag, ahead: way && way.head != null && way.k != null ? way.k : null, inside: side, releaseAt: shut ? S.releaseAt : t, pending: shut ? S.pending : [], small: [], partial: !shut });
-      return { kind: "sight", t, seen: t - lag, need: posts.filter(p => !p.extra).length, small: null, likely: likely(posts.map(p => p.k), sh, R, true), heading, posts, teams, escaped, wait: shut && t < S.releaseAt ? S.pending : [], releaseAt: shut ? Math.max(t, S.releaseAt) : t, done, site, grid: grid(D, t + 90), area: area(side), radius: 60, kept: 0, holes: shut ? 0 : 1, partial: shut ? null : { pct: hit, need: full ? full.cut.length : null, fresh: fresh.length }, same: shut, fresh: fresh.length, moved: fresh.filter(p => p.team !== null && !p.stay).length, copMoved: fresh.filter(p => p.cop).length };
+      return { kind: "sight", t, seen: t - lag, need: posts.filter(p => !p.extra).length, small: null, likely: likely(posts.map(p => p.k), sh, R, true), meet: meet(posts, R, D), heading, posts, teams, escaped, wait: shut && t < S.releaseAt ? S.pending : [], releaseAt: shut ? Math.max(t, S.releaseAt) : t, done, site, grid: grid(D, t + 90), area: area(side), radius: 60, kept: 0, holes: shut ? 0 : 1, partial: shut ? null : { pct: hit, need: full ? full.cut.length : null, fresh: fresh.length }, same: shut, fresh: fresh.length, moved: fresh.filter(p => p.team !== null && !p.stay).length, copMoved: fresh.filter(p => p.cop).length };
     }
-    const R = sampleRoutes(src, best.isT, D, t + best.H + 25, 10, 60, 7, head); best.sh = shares(best.c.cut, R);
+    const R = sampleRoutes(src, best.isT, D, t + best.H + 25, 10, 60, 7, aim); best.sh = shares(best.c.cut, R);
     const posts = best.c.cut.map((k, i) => { const x = best.ofP[i], a = x >= 0 ? best.cost[x][i] : null, stay = x >= 0 && postOf.has(x) && postOf.get(x).k === k, cop = best.cop.get(i) || null;
       if (cop) { cops[cop.x].node = from[k]; cops[cop.x].ready = cop.arrive; }
-      return post(k, { share: best.sh[i], due: stay && a <= t ? null : cop ? t + 60 : best.enemy[i], enemy: best.enemy[i], team: x >= 0 ? x : null, arrive: a, depart: x < 0 || stay ? null : here[x][1] + order + (delay.get(x) || 0), stay, cop, hold: x >= 0 && !!delay.get(x), est: x >= 0 && !stay && guess(run[x].via, from[k]) }); });
-    const used = new Set(posts.filter(p => p.team !== null).map(p => p.team)), moving = new Set(posts.filter(p => p.team !== null && !p.stay).map(p => p.team)), wait = old.filter(p => !used.has(p.team));
+      return post(k, { share: best.sh[i], due: stay && a <= t ? null : cop ? t + 60 : best.enemy[i], enemy: best.enemy[i], team: x >= 0 ? x : null, arrive: a, depart: x < 0 || stay ? null : leaves(x, k) + (delay.get(x) || 0), stay, cop, hold: x >= 0 && !!delay.get(x), est: x >= 0 && !stay && guess(run[x].via, from[k]) }); });
+    const used = new Set(posts.filter(p => p.team !== null).map(p => p.team)), moving = new Set(posts.filter(p => p.team !== null && !p.stay).map(p => p.team)), wait = old.filter(p => !used.has(p.team) && !p.extra);
     for (const p of posts) if (moving.has(p.team)) { const l = leg(run[p.team].via, run[p.team].D, from[p.k]), z = delay.get(p.team) || 0; if (z) { l.at = l.at.map(a => a + z); l.nodes = l.nodes.map(([v, a]) => [v, a + z]); } teams[p.team].legs.push(l); }
     const { small, pool } = best;
     settle(small, pool, teams, i => run[i]);
     const gone = new Set(small.moved.map(m => m.team)), stayOld = wait.filter(p => !gone.has(p.team));
+    // 새 포위망을 짜고 남은 팀은 앞길 안쪽 길목으로 보낸다. 이미 안쪽에서 앞길을 막고 있는 팀은 되도록 그대로 둔다
+    const ring = posts.length, busy = new Set([...used, ...gone, ...bar0, ...wait.map(p => p.team)]), inner = S.posts.filter(p => p.extra && p.team !== null && !busy.has(p.team) && held.has(p.k) && D[from[p.k]] > t && best.c.side[from[p.k]]), have = new Set(posts.map(p => p.k));
+    const more = ahead(R, D, run.map((x, i) => [i, x.D]).filter(([i]) => !busy.has(i)), [], { t, few: 8, holds: [...posts.map(p => ({ k: p.k, x: -1, c: -1 })), ...inner.map(p => ({ k: p.k, x: p.team, c: -1 }))] }).filter(p => !have.has(p.k)), sent = new Set(more.map(p => p.x)), at0 = (x, k) => postOf.has(x) && postOf.get(x).k === k;
+    for (const p of inner) if (!sent.has(p.team) && !have.has(p.k)) posts.push({ ...p, share: through(p.k, R), stay: true, depart: null, due: D[from[p.k]], enemy: D[from[p.k]] });
+    for (const { k, a, x } of more) { posts.push(post(k, { share: through(k, R), due: D[from[k]], enemy: D[from[k]], team: x, arrive: a, depart: at0(x, k) ? null : leaves(x, k), stay: at0(x, k), cop: null, hold: false, extra: true, est: !at0(x, k) && guess(run[x].via, from[k]) })); if (!at0(x, k)) teams[x].legs.push(leg(run[x].via, run[x].D, from[k])); }
     Object.assign(S, { posts, src, D, R, seen0: t - lag, ahead: way && way.head != null && way.k != null ? way.k : null, inside: best.c.side, releaseAt: best.done, pending: stayOld, small: small.list || [], partial: false });
-    return { kind: "sight", t, seen: t - lag, need: posts.length, small: small.list, likely: likely(best.c.cut, best.sh, R), heading, half: best.half, km: best.km, moved: posts.filter(p => p.team !== null && !p.stay).length, copMoved: [...best.cop.values()].filter(c => !c.stay).length, posts, teams, escaped, wait: stayOld, releaseAt: best.done, done: best.done, site, grid: grid(D, t + 90), area: area(best.c.side), radius: best.H, kept, holes: best.bad };
+    return { kind: "sight", t, seen: t - lag, need: ring, small: small.list, likely: likely(best.c.cut, best.sh, R), meet: meet(posts, R, D), heading, half: best.half, km: best.km, moved: posts.filter(p => p.team !== null && !p.stay).length, copMoved: [...best.cop.values()].filter(c => !c.stay).length, posts, teams, escaped, wait: stayOld, releaseAt: best.done, done: best.done, site, grid: grid(D, t + 90), area: area(best.c.side), radius: best.H, kept, holes: best.bad };
   }
 
   // ───────── 포착 없이 전진: 예비 팀이 안쪽을 먼저 막고, 사이를 수색한 뒤 기존 길목을 푼다 ─────────
   function advance(t) {
     const { o, teams, src } = S; if (S.partial) return { fail: true, t, why: "아직 완전히 둘러싸지 못해 좁혀 들어갈 수 없습니다. CCTV로 새 위치를 찍으면 유력 경로를 다시 막습니다." }; if (t < S.releaseAt) return { fail: true, t, why: "앞 단계가 아직 끝나지 않았습니다. 새 길목 차단과 수색이 끝난 뒤 다시 전진할 수 있습니다." };
-    const held = S.posts.filter(p => p.team !== null || p.cop), gaps = S.posts.length - held.length, order = 5;
+    const main = S.posts.filter(p => !p.extra), extras = S.posts.filter(p => p.extra && p.team !== null), held = main.filter(p => p.team !== null || p.cop), gaps = main.length - held.length, order = 5;
     const late = held.filter(p => !(p.arrive !== null && p.arrive <= t) && !(p.cop && p.cop.arrive <= t)).length, busy = new Set([...held.map(p => p.team), ...S.small.map(s => s.team)]), spare = teams.map((_, i) => i).filter(i => !busy.has(i) && !(S.out && S.out.has(i)));
     if (gaps || late) return { fail: true, t, why: gaps ? `빈 길목 ${gaps}곳이 있어 전진할 수 없습니다. ${gaps}팀을 더 투입하거나 CCTV 포착이 필요합니다.` : `아직 도착하지 않은 팀 ${late}개가 있습니다.` };
     if (!spare.length) return { fail: true, t, why: "예비 팀이 없어 전진할 수 없습니다. 예비 1팀 이상 또는 CCTV 포착이 필요합니다." };
@@ -563,7 +587,7 @@ function createEngine(g, places, nar) {
     if (!go.length) return { fail: true, t, why: "예비 팀이 60분 안에 닿는 안쪽 길목이 없습니다. CCTV 포착이 필요합니다." };
     const goK = new Set(go.flatMap(x => x.fresh));
     cut.forEach((k, i) => { if (!goK.has(k)) return; const r = run[ofP[i]], x = spare[ofP[i]]; teams[x].legs.push(leg(r.via, r.D, from[k])); fresh.push(post(k, { share: 0, due: t + 60, enemy: null, team: x, arrive: r.D[from[k]], depart: here[ofP[i]][1] + order, stay: false, est: guess(r.via, from[k]) })); });
-    const gone = new Set(go.flatMap(x => x.gone.map(p => p.k))), keep = held.filter(p => !gone.has(p.k)).map(p => ({ ...p, stay: true, due: p.arrive > t || p.arrive === null ? p.due : null })), posts = [...fresh, ...keep];
+    const gone = new Set(go.flatMap(x => x.gone.map(p => p.k))), keep = held.filter(p => !gone.has(p.k)).map(p => ({ ...p, stay: true, due: p.arrive > t || p.arrive === null ? p.due : null })), sentX = new Set(fresh.map(p => p.team)), posts = [...fresh, ...keep], inner = extras.filter(p => !sentX.has(p.team) && !posts.some(q => q.k === p.k)).map(p => ({ ...p, stay: true, due: null }));
     const wall2 = new Uint8Array(M); for (const p of posts) wall2[p.k] = 1; const now = dijkstra([[src, 0]], 1, INF, w, wall2).D; let strip = 0;
     for (let k = 0; k < M; k++) if (seen[from[k]] < INF && now[from[k]] === INF) strip += km[k] / 2;
     const closed = Math.max(...fresh.map(p => p.arrive)), sweep = Math.max(10, strip / (Math.max(1, S.cops.length) * 25) * 60), releaseAt = closed + sweep, smallOld = S.small;
@@ -572,8 +596,9 @@ function createEngine(g, places, nar) {
     const pool = S.cops.filter(c => !taken.has(c.id) && !(c.ready > t)), spotD = new Map(); for (const c of pool) if (!spotD.has(c.node) && dist(lat[c.node], lon[c.node], lat[src], lon[src]) < 45) spotD.set(c.node, dijkstra([[c.node, t + 2]], SIREN, t + 45, wa).D);
     const usedNow = new Set(fresh.map(p => p.team)), idle = spare.map((x, i) => [x, i]).filter(([x]) => !usedNow.has(x));
     const small = reachKm(side, src) > NARROW_KM ? NONE : blockNarrow(side, posts, null, t, pool, i => spotD.get(pool[i].node), idle.map(x => x[0]), x => run[spare.indexOf(x)].D, src); settle(small, pool, teams, x => run[spare.indexOf(x)]);
+    const need = posts.length; posts.push(...inner);
     Object.assign(S, { posts, inside: Uint8Array.from(now, d => d < INF ? 1 : 0), releaseAt, pending: held.filter(p => gone.has(p.k)), small: small.list || [] });
-    return { kind: "advance", t, need: posts.length, small: small.list, smallOld, likely: likely(posts.map(p => p.k), sh, R), heading: null, posts, teams, wait: S.pending, releaseAt, done: closed, sweep, strip, site: null, area: area(S.inside), grid: grid(Float64Array.from(now, d => d < INF ? 0 : INF)) };
+    return { kind: "advance", t, need, small: small.list, smallOld, likely: likely(posts.map(p => p.k), sh, R), heading: null, posts, teams, wait: S.pending, releaseAt, done: closed, sweep, strip, site: null, area: area(S.inside), grid: grid(Float64Array.from(now, d => d < INF ? 0 : INF)) };
   }
   // ───────── 어느 CCTV의 몇 시 영상을 볼지 ─────────
   // cams: [이름, 위도, 경도]. 카메라마다 비추는 도로 구간을 미리 찾아 둔다 (고속도로 카메라는 고속도로에만 붙인다)
@@ -613,9 +638,11 @@ function createEngine(g, places, nar) {
     return { t, top, left: at.length / Math.max(1, R.length), dots: [...cell.values()].map(([c, a, b]) => [b / c, a / c, c / at.length * 100]) };
   }
   // ───────── 시뮬레이션의 가상 도주 차량: 유력 경로와 같은 방식으로 뽑되 씨앗이 달라 어느 길인지 미리 알 수 없다 ─────────
-  function runaway(seed) {
+  // bend: 도중에 방향을 꺾는 도주자. 25~45분 거리의 아무 곳에 들렀다가 다른 쪽으로 빠져나간다
+  function runaway(seed, bend = false) {
     const r = rng(seed + 1000), R = sampleRoutes(S.src, outside(S.D, 85), S.D, 125, 3, 12, seed + 1000); if (!R.length) return { fail: true, why: "이 위치에서는 가상 도주 경로를 만들 수 없습니다." };
-    const path = R[Math.floor(r() * R.length)], v = S.o.fug * (.75 + .25 * r()), edges = [], pts = [], cams = []; let x = S.seen0;
+    let path = R[Math.floor(r() * R.length)]; if (bend) { const mid = []; for (let i = 0; i < N; i++) if (S.D[i] > 25 && S.D[i] < 45) mid.push(i); const m = mid[Math.floor(r() * mid.length)], A = dijkstra([[S.src, 0]]), B = dijkstra([[m, 0]]), far = []; for (let i = 0; i < N; i++) if (S.D[i] > 85 && S.D[i] < 125 && Math.cos(bearing(m, i) - bearing(S.src, m)) < .5) far.push(i); if (m !== undefined && far.length) path = [...pathTo(A.via, m), ...pathTo(B.via, far[Math.floor(r() * far.length)])]; }
+    const v = S.o.fug * (.75 + .25 * r()), edges = [], pts = [], cams = []; let x = S.seen0;
     for (const k of path) { const d = w[k] / v, L = shape(k), s = [0]; edges.push([k, x]); for (let j = 1; j < L.length; j++) s.push(s[j - 1] + dist(L[j - 1][1], L[j - 1][0], L[j][1], L[j][0])); const all = s[s.length - 1] || 1; L.forEach((q, j) => { if (j || !pts.length) pts.push([q[0], q[1], x + d * s[j] / all]); });
       for (const i of camOn && camOn.get(k) || []) { let m = INF, f = 0; L.forEach((q, j) => { const z = dist(q[1], q[0], camAt[i][1], camAt[i][2]); if (z < m) { m = z; f = s[j] / all; } }); if (!cams.some(c => c.i === i)) cams.push({ i, t: x + d * f, head: bearing(from[k], to[k]) }); } x += d; }
     for (const c of cams) { const [name, la, lo] = camAt[c.i], W = ways(la, lo, name); c.name = name; c.lat = la; c.lon = lo; c.way = W.reduce((a, b) => Math.cos(b.head - c.head) > Math.cos(a.head - c.head) ? b : a); if (Math.cos(c.way.head - c.head) < .3) c.way = null; }

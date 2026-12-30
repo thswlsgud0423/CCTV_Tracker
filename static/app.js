@@ -210,6 +210,7 @@ function verdict(p, st, shut) {
   sub += p.small ? (smNo ? "" : ` 좁은 길 ${sm.length}곳 포함.`) : p.kind === "start" ? "" : p.km <= 15 ? " 이 구역은 골목길 자료가 없어 좁은 길을 확인하지 못했습니다." : ""; if (!p.small && !p.partial && !(p.km <= 15)) sub += " 큰길 기준이며, 좁은 길은 위치가 반경 15km 안으로 좁혀지면 막습니다.";
   if (p.moved !== undefined) sub = `${p.half ? "진행 방향 쪽은 그대로 두고 반대쪽을 좁힙니다. " : ""}${movedText(p)} ` + sub;
   if (p.wait.length && p.releaseAt > now) sub += p.releaseAt === Infinity ? ` 기존 길목 ${p.wait.length}곳은 새 길목이 모두 차단 보고될 때까지 풀지 마세요.` : ` 기존 길목 ${p.wait.length}곳은 ${hmUp(p.releaseAt)}까지 유지합니다.`;
+  if (p.kind === "sight") sub = `${p.heading ? `${p.heading}쪽으로 이동 중. ` : "진행 방향 모름. "}${p.meet ? `앞길에서 가장 먼저 만날 곳은 ${p.meet.town} ${p.meet.road} (${Math.round(p.meet.pct)}%), 도주자가 빠르면 ${hm(p.meet.t)}에 닿습니다. ` : ""}` + sub;
   const mute = live ? st.filter(([q]) => q.rep && (q.rep.mute || q.rep.nodep)).length : 0; if (mute) sub = `군 ${mute}팀의 출발·도착 보고가 없어 막지 못한 것으로 계산합니다. 무전으로 확인하세요. ` + sub;
   $("#verdict").innerHTML = `<div class="nums">${p.partial ? n(p.need, "막을 길목") + n(pct + "%", "유력 경로 차단", bad) : n(p.need, "큰길 필요 팀")}${n(p.teams.length, "가용 팀", p.teams.length < p.need)}${n(late, "늦는 팀", late)}${p.partial ? "" : n(none, "군 빈틈", none)}${p.small ? n(smNo ? `${smNo}/${sm.length}` : sm.length, smNo ? "못 막는 좁은 길" : "좁은 길", smNo) : ""}</div><p class="${bad ? "bad" : ""}">${line}</p><small>${sub}</small>`;
 }
@@ -267,7 +268,7 @@ async function act(cmd, t, lat, lon, lag = 0, fix, way) {
   r.prior = cmd === "advance" && leak; order(r); prepare(r); phases.push(r); end = Math.max(end, Math.ceil((t + 65) / 10) * 10); marks(); return r;
 }
 const stays = p => p.posts.filter(q => q.team !== null && q.stay).length, movedText = p => `군 ${p.moved}팀 이동, ${stays(p) + p.wait.filter(q => q.team !== null).length}팀은 제자리${p.copMoved ? `, 경찰 ${p.copMoved}대 이동` : ""}.`;
-const told = p => { if (p.partial) return p.partial.fresh ? `완전 포위는 어려워 유력 경로부터 막습니다. ${movedText(p)} 유력 경로의 ${Math.round(p.partial.pct)}%입니다.` : "지금 팀으로는 도주자를 앞지를 수 있는 길목이 없습니다. 팀은 제자리에 두고 다음 포착을 기다리세요."; if (p.same) return p.fresh ? `포위망은 그대로 둡니다. 쉬던 팀과 경찰만 안쪽 유력 경로 ${p.fresh}곳으로 보냅니다.` : "포위망은 그대로 둡니다. 옮길 팀이 없습니다."; if (p.kind === "sight" && live) return `${p.escaped ? "기존 포위망 밖에서 포착되었습니다. " : ""}${movedText(p)} 새 길목이 모두 차단 보고될 때까지 기존 길목을 풀지 마세요.`; const n = phases[phases.indexOf(p) - 1].need; return p.kind === "sight" ? `${p.escaped ? "기존 포위망 밖에서 포착되었습니다. " : ""}CCTV 포착. 길목 ${n}곳을 ${p.need}곳으로 ${p.need < n ? "줄입니다" : "다시 짭니다"}. ${p.leaky ? "못 막는 곳이 있습니다." : `경찰이 먼저 막아 ${hmUp(p.closeAt)}에 닫힙니다.`}` : `포착 없이 전진. 예비 팀이 안쪽을 막고 수색한 뒤 ${hmUp(p.releaseAt)}에 기존 ${p.wait.length}곳을 풉니다.`; };
+const told = p => { if (p.partial) return p.partial.fresh ? `완전 포위는 어려워 유력 경로부터 막습니다. ${movedText(p)} 유력 경로의 ${Math.round(p.partial.pct)}%입니다.` : "지금 팀으로는 도주자를 앞지를 수 있는 길목이 없습니다. 팀은 제자리에 두고 다음 포착을 기다리세요."; if (p.same) return p.fresh ? `포위망은 그대로 둡니다. 쉬던 팀만 앞길 안쪽 ${p.fresh}곳으로 보냅니다.` : "포위망은 그대로 둡니다. 옮길 팀이 없습니다."; if (p.kind === "sight" && live) return `${p.escaped ? "기존 포위망 밖에서 포착되었습니다. " : ""}${movedText(p)} 새 길목이 모두 차단 보고될 때까지 기존 길목을 풀지 마세요.`; const n = phases[phases.indexOf(p) - 1].need; return p.kind === "sight" ? `${p.escaped ? "기존 포위망 밖에서 포착되었습니다. " : ""}CCTV 포착. 길목 ${n}곳을 ${p.need}곳으로 ${p.need < n ? "줄입니다" : "다시 짭니다"}. ${p.leaky ? "못 막는 곳이 있습니다." : `경찰이 먼저 막아 ${hmUp(p.closeAt)}에 닫힙니다.`}` : `포착 없이 전진. 예비 팀이 안쪽을 막고 수색한 뒤 ${hmUp(p.releaseAt)}에 기존 ${p.wait.length}곳을 풉니다.`; };
 
 // ── 입력: 부대 명단은 "이름, 좌표, 팀 수, 준비시간" 한 줄씩. 좌표는 군 좌표 또는 위도, 경도
 function place(text) {
@@ -466,7 +467,7 @@ function endAsk() { preview = null; $("#ask").hidden = true; draw(true); }
 function netMap(on) { for (const l of ["sat", "shade", "road1", "road2", "names"]) map.setLayoutProperty(l, "visibility", on ? "visible" : "none"); map.setTerrain(on ? { source: "dem", exaggeration: 1.3 } : null); map.setLayoutProperty("ownroads", "visibility", on ? "none" : "visible"); }
 $("#nomap").onchange = e => netMap(!e.target.checked);
 
-const first = () => base.partial && !base.partial.fresh ? `지금 팀으로는 도주자를 앞지를 수 없습니다. 유력한 길목 ${base.need}곳 쪽으로 미리 보내고 CCTV 포착을 기다립니다.` : base.partial ? `지금 팀으로 완전 포위는 어렵습니다(약 ${base.partial.need}팀 필요). 유력 경로 ${base.need}곳부터 막습니다.` : `완전 포위에 ${base.need}팀이 필요합니다. 발견 60분 뒤까지 도주자가 갈 수 있는 범위 바깥을 막습니다.`;
+const first = () => base.partial && !base.partial.fresh ? `지금 팀으로는 도주자를 앞지를 수 없습니다. 유력한 길목 ${base.need}곳 쪽으로 미리 보내고 CCTV 포착을 기다립니다.` : base.partial ? `지금 팀으로 완전 포위는 어렵습니다(약 ${base.partial.need}팀 필요). 유력 경로 ${base.need}곳부터 막습니다.` : `완전 포위에 ${base.need}팀이 필요합니다.${base.posts.some(q => q.extra) ? ` 남는 ${base.posts.filter(q => q.extra).length}팀은 안쪽 유력 길목으로 보냅니다.` : ""} 발견 60분 뒤까지 도주자가 갈 수 있는 범위 바깥을 막습니다.`;
 function pick(kind, text) { stop(); picking = kind; map.getCanvas().style.cursor = "crosshair"; $("#cctv").classList.toggle("on", kind === "cctv"); say(text, false, 0); }
 function unpick() { picking = null; map.getCanvas().style.cursor = ""; $("#cctv").classList.remove("on"); $("#caption").hidden = true; }
 // 포착 시각: 비우면 지금. 과거 영상에서 찾았으면 그 영상의 시각을 적는다
@@ -514,7 +515,7 @@ function sighting() {
   return [...sim.run.cams].reverse().find(c => c.t <= now - lag && c.t >= seen + 15) || null;
 }
 const story = () => [[0, () => first()], [phases[0].posts.find(p => p.depart !== null)?.depart ?? 15, () => `군이 출발합니다. 그동안 경찰이 역·터미널·항구 ${base.hubs.length}곳과 가까운 길목을 막습니다.`],
-  [60, () => { const l = base.posts.filter(p => p.arrive === null || p.arrive > p.due).length; return phases.length > 1 ? "처음 명령의 배치 시한입니다." : l ? `배치 시한입니다. ${base.need}곳 중 ${l}곳에 군이 제시간에 못 왔습니다.` : `배치 시한입니다. ${base.need}곳을 모두 막았습니다.`; }]];
+  [60, () => { const l = base.posts.filter(p => p.extra ? false : p.arrive === null || p.arrive > p.due).length; return phases.length > 1 ? "처음 명령의 배치 시한입니다." : l ? `배치 시한입니다. ${base.need}곳 중 ${l}곳에 군이 제시간에 못 왔습니다.` : `배치 시한입니다. ${base.need}곳을 모두 막았습니다.`; }]];
 async function tick(ts) {
   if (!playing || !sim) return; const dt = Math.max(0, Math.min(.25, (ts - last) / 1000)); last = ts;
   if (hold > 0) hold -= dt; else {
