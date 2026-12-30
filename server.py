@@ -283,8 +283,9 @@ class Tracker:
                     i, n = int(c["i"]), c["n"]
                     if 0 <= i < len(L) and L[i][0] == n:
                         cams[n] = {**self.cams.get(n, dict(cars=0, upto=0.0, todo=0, bad=0)), "i": i, "from": float(c["from"]), "to": float(c["to"])}
-                self.cams = cams  # 새 포착 뒤에는 그 전 시각의 후보를 버린다
-                self.hits = {k: h for k, h in self.hits.items() if h["n"] in cams and h["t"] > cams[h["n"]]["from"] - 60}
+                self.cams = cams
+                if x.get("moved"):  # 새 포착 뒤에는 그 전 시각이나 다른 방향의 후보를 버린다. 볼 카메라만 바뀐 때는 찾은 후보를 남긴다
+                    self.hits = {k: h for k, h in self.hits.items() if h["n"] in cams and h["t"] > cams[h["n"]]["from"] - 60}
             self.send()
 
     def send(self):

@@ -393,15 +393,24 @@ function createEngine(g, places, nar) {
   const ALIAS = { 천안논산: ["논산천안"], 통영대전: ["통영대전", "대전통영"], 중부: ["통영대전", "대전통영", "중부고속"], 새만금포항: ["새만금", "익산장수"], 익산포항: ["익산장수", "새만금포항"], 호남지: ["호남고속도로지"], 호남: ["호남고속도로"], 남해: ["남해고속도로"] };
   function onRoute(k, name) { const m = /^\s*\[([^\](]+)/.exec(name || ""); if (!m || name.slice(0, 8).includes("국도")) return null; const s = m[1].trim().replace(/선$/, ""), n = g.names[g.e[6 * k + 5]] || ""; if (s === "호남" && n.includes("지선")) return false; return (ALIAS[s] || [s]).some(x => n.includes(x)); }
   let leave = null;                                   // 교차점마다 나가는 구간
-  function follow(k, far = 45) {                      // 같은 길을 곧장 따라갈 때 7km 안으로 지나는 시·군, 만나는 차례로
+  function straight(k, far, each) {                   // 같은 길을 곧장 따라가며 구간마다 each를 부른다
     if (!leave) { leave = Array.from({ length: N }, () => []); for (let j = 0; j < M; j++) leave[from[j]].push(j); }
     const turn = j => { const p = shape(j), h = (a, b) => Math.atan2((b[0] - a[0]) * Math.cos(a[1] * Math.PI / 180), b[1] - a[1]); return [h(p[0], p[1]), h(p[p.length - 2], p[p.length - 1])]; };
-    const seen = new Set([from[k]]), got = new Map(), y = lat[from[k]], x = lon[from[k]]; let km = 0, j = k;
+    const seen = new Set([from[k]]); let km = 0, j = k;
     while (km < far && !seen.has(to[j])) { const v = to[j]; seen.add(v); km += dist(lat[from[j]], lon[from[j]], lat[v], lon[v]);
-      for (const p of places.police.slice(0, 48)) { const d = dist(lat[v], lon[v], p[1], p[2]); if (d < 7 && dist(y, x, p[1], p[2]) > 2 && !got.has(p[0])) got.set(p[0], km); }
+      each(j, km);
       const end = turn(j)[1], name = g.e[6 * j + 5]; let best = null, m = INF; for (const q of leave[v]) { if (seen.has(to[q])) continue; const s = (1 - Math.cos(turn(q)[0] - end)) + (g.e[6 * q + 5] === name ? 0 : .5) + (cls[q] === cls[j] ? 0 : .3); if (s < m) { m = s; best = q; } }
       if (best === null || m > 1.6) break; j = best; }
+  }
+  function follow(k, far = 45) {                      // 같은 길을 곧장 따라갈 때 7km 안으로 지나는 시·군, 만나는 차례로
+    const got = new Map(), y = lat[from[k]], x = lon[from[k]];
+    straight(k, far, (j, km) => { const v = to[j]; for (const p of places.police.slice(0, 48)) { const d = dist(lat[v], lon[v], p[1], p[2]); if (d < 7 && dist(y, x, p[1], p[2]) > 2 && !got.has(p[0])) got.set(p[0], km); } });
     return [...got.keys()];
+  }
+  // 국도 번호마다 그 번호 카메라들이 함께 가리키는 도로 이름을 센다. 교차로에서 위아래로 지나는 다른 길에 붙지 않게 한다
+  const votes = new Map(), nameOf = k => g.names[g.e[6 * k + 5]] || "", routeNo = name => { const m = /국도\s*0*(\d+)/.exec((name || "").slice(0, 12)); return m ? m[1] : null; };
+  function routeName(list, name) {                    // list: [[구간, 거리km]]. 그 국도로 보이는 도로 이름, 알 수 없으면 null
+    const v = votes.get(routeNo(name)); if (!v) return null; let best = null, m = 2; for (const [k, d] of list) { const n = nameOf(k), c = n && d < .2 ? v.get(n) || 0 : 0; if (c > m) { m = c; best = n; } } return best;
   }
   let townAt = null; const townNodes = () => townAt || (townAt = places.police.slice(0, 48).map(p => [p[0], nearest(p[1], p[2])]));
   function ways(la, lo, name) {
@@ -410,8 +419,9 @@ function createEngine(g, places, nar) {
       for (let j = 0; j + 1 < p.length; j++) { const ax = (p[j][0] - lo) * fc, ay = p[j][1] - la, dx = (p[j + 1][0] - p[j][0]) * fc, dy = p[j + 1][1] - p[j][1], q = Math.hypot(dx, dy), u = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (q * q || 1))), d = Math.hypot(ax + u * dx, ay + u * dy) * 111; if (d < m) { m = d; at = L + u * q; h = Math.atan2(dx, dy); } L += q; }
       if (m < .6) near.push({ k, d: m, f: at / (L || 1), head: h }); }
     if (near.some(x => onRoute(x.k, name))) near.splice(0, near.length, ...near.filter(x => onRoute(x.k, name)));
+    const main = routeName(near.map(x => [x.k, x.d]), name); const all = near.slice(); if (main) near.splice(0, near.length, ...near.filter(x => nameOf(x.k) === main));
     if (!near.length) return [["북쪽", 0], ["동쪽", 90], ["남쪽", 180], ["서쪽", 270]].map(([text, a]) => ({ k: null, f: 0, head: a * Math.PI / 180, text }));   // 가까운 도로가 없으면 방위만 고른다
-    near.sort((a, b) => a.d - b.d); const a = near[0], b = near.find(x => Math.cos(x.head - a.head) < -.5 && x.d < a.d + .15), out = b ? [a, b] : [a];
+    near.sort((a, b) => a.d - b.d); const a = near[0], back = (L, m) => L.find(x => Math.cos(x.head - a.head) < -.5 && x.d < a.d + m), b = back(near, main ? .4 : .15) || (main && back(all.filter(x => cls[x.k] <= cls[a.k] + 1).sort((p, q) => p.d - q.d), .2)), out = b ? [a, b] : [a];
     // 방면 이름: 직선 방향이 아니라 도로를 따라갔을 때 그쪽으로 가야 더 빨리 닿는 시·군. 길이 굽으면 북쪽 도시로 가는 차도 카메라 앞에서는 남쪽을 향한다
     const rest = out.map(x => w[x.k] * (1 - x.f)), T = out.map((x, i) => dijkstra([[to[x.k], rest[i]]], 1).D), names = out.map(() => []);
     if (out.length === 2) for (const [n, v] of townNodes()) { const a = T[0][v], b = T[1][v], q = a < b ? 0 : 1, near = Math.min(a, b), gap = Math.abs(a - b); if (near < INF && dist(la, lo, lat[v], lon[v]) > 2 && (gap > near * .12 || Math.abs(gap - 2 * rest[1 - q]) < .05)) names[q].push([near, n]); }
@@ -510,7 +520,7 @@ function createEngine(g, places, nar) {
       if (best) { const f = i => Math.min(best.ofP[i] >= 0 ? best.cost[best.ofP[i]][i] : INF, best.cop.has(i) ? best.cop.get(i).arrive : INF), sh = shares(best.c.cut, sampleRoutes(src, best.isT, D, t + best.H + 25, 10, 60, 7, head)), all = sh.reduce((a, b) => a + b, 0) || 1; if (!shut && sh.reduce((a, b, i) => a + (f(i) <= best.enemy[i] ? b : 0), 0) / all * 100 >= hit) { undo(); return null; } }
       function undo() { for (const p of fresh) { if (p.team !== null && !p.stay) teams[p.team].legs.pop(); if (p.cop) { cops[p.cop.x].node = before[p.cop.x][0]; cops[p.cop.x].ready = before[p.cop.x][1]; } } }
       const sh = shares(posts.map(p => p.k), R); posts.forEach((p, i) => { p.share = sh[i]; }); const isS = new Uint8Array(N); for (let i = 0; i < N; i++) if (D[i] < t + 30) isS[i] = 1; const full = minCut(isS, T, () => 10), side = shut ? S.inside : Uint8Array.from(D, d => d < t + 60 ? 1 : 0), done = Math.max(t, ...posts.map(firstAt).filter(isFinite));
-      Object.assign(S, { posts, src, D, R, seen0: t - lag, inside: side, releaseAt: shut ? S.releaseAt : t, pending: shut ? S.pending : [], small: [], partial: !shut });
+      Object.assign(S, { posts, src, D, R, seen0: t - lag, ahead: way && way.head != null && way.k != null ? way.k : null, inside: side, releaseAt: shut ? S.releaseAt : t, pending: shut ? S.pending : [], small: [], partial: !shut });
       return { kind: "sight", t, seen: t - lag, need: posts.filter(p => !p.extra).length, small: null, likely: likely(posts.map(p => p.k), sh, R, true), heading, posts, teams, escaped, wait: shut && t < S.releaseAt ? S.pending : [], releaseAt: shut ? Math.max(t, S.releaseAt) : t, done, site, grid: grid(D, t + 90), area: area(side), radius: 60, kept: 0, holes: shut ? 0 : 1, partial: shut ? null : { pct: hit, need: full ? full.cut.length : null, fresh: fresh.length }, same: shut, fresh: fresh.length, moved: fresh.filter(p => p.team !== null && !p.stay).length, copMoved: fresh.filter(p => p.cop).length };
     }
     const R = sampleRoutes(src, best.isT, D, t + best.H + 25, 10, 60, 7, head); best.sh = shares(best.c.cut, R);
@@ -522,7 +532,7 @@ function createEngine(g, places, nar) {
     const { small, pool } = best;
     settle(small, pool, teams, i => run[i]);
     const gone = new Set(small.moved.map(m => m.team)), stayOld = wait.filter(p => !gone.has(p.team));
-    Object.assign(S, { posts, src, D, R, seen0: t - lag, inside: best.c.side, releaseAt: best.done, pending: stayOld, small: small.list || [], partial: false });
+    Object.assign(S, { posts, src, D, R, seen0: t - lag, ahead: way && way.head != null && way.k != null ? way.k : null, inside: best.c.side, releaseAt: best.done, pending: stayOld, small: small.list || [], partial: false });
     return { kind: "sight", t, seen: t - lag, need: posts.length, small: small.list, likely: likely(best.c.cut, best.sh, R), heading, half: best.half, km: best.km, moved: posts.filter(p => p.team !== null && !p.stay).length, copMoved: [...best.cop.values()].filter(c => !c.stay).length, posts, teams, escaped, wait: stayOld, releaseAt: best.done, done: best.done, site, grid: grid(D, t + 90), area: area(best.c.side), radius: best.H, kept, holes: best.bad };
   }
 
@@ -574,17 +584,21 @@ function createEngine(g, places, nar) {
     for (let k = 0; k < M; k++) { const p = shape(k); for (let j = 0; j + 1 < p.length; j++) { const [x1, y1] = p[j], [x2, y2] = p[j + 1], n = Math.max(1, Math.ceil(Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1)) / .015)), near = new Set();
       for (let s = 0; s <= n; s++) for (let a = -1; a < 2; a++) for (let b = -1; b < 2; b++) for (const i of cell.get(key(y1 + (y2 - y1) * s / n + a * .02, x1 + (x2 - x1) * s / n + b * .02)) || []) near.add(i);
       for (const i of near) { const nat = cams[i][0].slice(0, 8).includes("국도"); if (nat ? cls[k] === 0 : cls[k] > 0) continue; const f = Math.cos(cams[i][1] * Math.PI / 180), ax = (x1 - cams[i][2]) * f, ay = y1 - cams[i][1], dx = (x2 - x1) * f, dy = y2 - y1, u = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1))), d = Math.hypot(ax + u * dx, ay + u * dy) * 111; if (d < .5) hit[i].push([k, d]); } } }
-    hit.forEach((h, i) => { if (h.some(x => onRoute(x[0], cams[i][0]))) h = h.filter(x => onRoute(x[0], cams[i][0])); const m = Math.min(...h.map(x => x[1])); for (const [k, d] of h) if (d <= m + .08) { if (!camOn.has(k)) camOn.set(k, new Set()); camOn.get(k).add(i); } });
+    votes.clear(); hit.forEach((h, i) => { const no = routeNo(cams[i][0]); if (!no) return; if (!votes.has(no)) votes.set(no, new Map()); const v = votes.get(no); for (const n of new Set(h.filter(x => x[1] < .15).map(x => nameOf(x[0])))) if (n) v.set(n, (v.get(n) || 0) + 1); });
+    hit.forEach((h, i) => { const main = routeName(h, cams[i][0]); if (main) h = h.filter(x => nameOf(x[0]) === main); if (h.some(x => onRoute(x[0], cams[i][0]))) h = h.filter(x => onRoute(x[0], cams[i][0])); const m = Math.min(...h.map(x => x[1])); for (const [k, d] of h) if (d <= m + .08) { if (!camOn.has(k)) camOn.set(k, new Set()); camOn.get(k).add(i); } });
   }
+  // 확인할 시간대는 계산보다 40% 일찍 지나는 경우부터 잡는다 (교통 자료가 실제보다 느릴 때 놓치지 않게)
   // 마지막 확인 위치에서 지날 법한 순서대로, 시간대마다 아직 안 본 경로를 가장 많이 비추는 카메라를 고른다
   function look(t) {
     if (!camOn || !S.R || !S.R.length) return []; const on = Array.from({ length: camN }, () => null), t0 = S.seen0;
     S.R.forEach((path, r) => { for (const k of path) for (const i of camOn.get(k) || []) { const x = on[i] || (on[i] = { r: new Set(), at: INF }); x.r.add(r); x.at = Math.min(x.at, D0(k)); } });
     function D0(k) { return S.D[from[k]]; }
-    const out = [], edge = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];
-    for (let b = 0; b + 1 < edge.length; b++) { const list = []; on.forEach((x, i) => { if (x && x.at - t0 >= edge[b] && x.at - t0 < edge[b + 1] && x.at < t + 30) list.push([i, x]); }); const seen = new Set();
-      for (let n = 0; n < 4; n++) { let best = null, m = Math.max(2, S.R.length * .04); for (const e of list) { let c = 0; for (const r of e[1].r) if (!seen.has(r)) c++; if (c > m) { m = c; best = e; } } if (!best) break; for (const r of best[1].r) seen.add(r);
-        const go = best[1].at - t0; out.push({ i: best[0], from: best[1].at, to: best[1].at + go * .6 + 3, p: best[1].r.size / S.R.length * 100 }); } }
+    const out = [], edge = [0, .7, 3, 6, 10, 15, 20, 30, 45, 60, 90, 120];   // 첫 칸은 방금 확인한 카메라 자신이라, 바로 다음 카메라가 밀리지 않게 앞쪽을 잘게 나눈다
+    for (let b = 0; b + 1 < edge.length; b++) { const list = []; on.forEach((x, i) => { if (x && x.at - t0 >= edge[b] && x.at - t0 < edge[b + 1] && x.at < t + 30) list.push([i, x]); }); const seen = new Map(), twice = edge[b] >= .7 && edge[b] < 15 ? 2 : 1;   // 가까운 곳은 한 대가 놓쳐도 되게 두 대가 겹쳐 본다
+      for (let n = 0; n < 4 * twice; n++) { let best = null, m = Math.max(2, S.R.length * .04); for (const e of list) { let c = 0; for (const r of e[1].r) if ((seen.get(r) || 0) < twice) c++; if (c > m) { m = c; best = e; } } if (!best) break; list.splice(list.indexOf(best), 1); for (const r of best[1].r) seen.set(r, (seen.get(r) || 0) + 1);
+        const go = best[1].at - t0; out.push({ i: best[0], from: t0 + go * .6 - .5, to: best[1].at + go * .6 + 3, p: best[1].r.size / S.R.length * 100 }); } }
+    // 방향을 확인했으면, 그 길을 그대로 달릴 때 15분 안에 만나는 카메라는 확률과 상관없이 모두 본다
+    if (S.ahead != null) { const has = new Map(out.map(x => [x.i, x])); let go = 0; straight(S.ahead, 40, j => { if (go > 15) return; for (const i of camOn.get(j) || []) { const x = has.get(i); if (x) { x.ahead = true; continue; } const y = { i, from: t0 + go * .6 - .5, to: t0 + go * 1.6 + 3, p: on[i] ? on[i].r.size / S.R.length * 100 : 0, ahead: true }; has.set(i, y); out.push(y); } go += w[j] / S.o.fug; }); }
     return out.sort((a, b) => a.from - b.from);
   }
 
