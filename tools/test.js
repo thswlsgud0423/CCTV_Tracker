@@ -64,6 +64,13 @@ if (a.fail) console.log('  전진 안 함:', a.why); else {
     const used = h.posts.filter(p => p.team !== null).map(p => p.team); ok('  한 팀이 두 곳을 맡지 않음', new Set(used).size === used.length); } e.restore(snap);
   { const all = e.place(7, on.slice(0, 12).map(p => ({ i: p.team, lat: from(p.k)[0], lon: from(p.k)[1], go: false }))); ok('  길목을 비우면 차단 비율이 늘지 않음', !all.fail && all.pct <= q.pct + 1e-9, `${q.pct.toFixed(0)}→${all.pct.toFixed(0)}%`); e.restore(snap); }
   const s = e.sight(75, c[2], c[3]); ok('  다음 포착은 고친 위치에서 출발', !s.fail && s.posts.every(p => p.depart === null || p.arrive >= p.depart - 1e-6));
+  { e.restore(s0); const y = e.place(20, [{ i: Y.team, lat: u(Y.team).lat, lon: u(Y.team).lon, go: true, eta: 50, est: true }, { i: B.team, lat: u(B.team).lat, lon: u(B.team).lon, go: true, eta: 18 }]), a = y.posts.find(p => p.k === Y.k), b = y.posts.find(p => p.k === B.k), l = y.teams[Y.team].legs.slice(-1)[0];
+    ok('  직접 적은 도착 시각 그대로', a.arrive === 50 && a.eta && Math.abs(l.at[l.at.length - 1] - 50) < 1e-6 && l.at.every((x, i) => !i || x >= l.at[i - 1] - 1e-9)); ok('  지난 시각을 적으면 그때 도착', b.arrive === 18 && b.stay);
+    const w = e.place(22, [{ i: Y.team, lat: l.xy[0][1], lon: l.xy[0][0], go: true, est: true }]).posts.find(p => p.k === Y.k); ok('  비우면 다시 계산한 시각', !w.eta && w.arrive !== 50 && w.arrive > 22, w.arrive.toFixed(1));
+    // 부대 바로 옆 길목: 준비 중인 팀의 시각을 적었다 지워도 도착한 것으로 바뀌지 않는다
+    e.restore(s0); const q = e.snapshot(), h = Y, home = { ...o }; const near = e.start({ ...home, issued: 0, police: [], units: [{ name: '옆', lat: h.lat, lon: h.lon, teams: 1, prep: 15 }] }).posts.find(p => p.team === 0);
+    if (near) { const z = { i: 0, lat: h.lat, lon: h.lon, go: true, est: true }, one = e.place(2, [{ ...z, eta: 90 }]).posts.find(p => p.k === near.k), two = e.place(3, [z]).posts.find(p => p.k === near.k); ok('  준비 중인 팀은 시각을 지워도 도착 처리 안 함', one.arrive === 90 && !two.stay && Math.abs(two.arrive - near.arrive) < 2, `${near.arrive.toFixed(1)}→${two.arrive.toFixed(1)}`); }
+    e.restore(q); }
   e.restore(s0); ok('  도로에서 먼 위치는 거절', e.place(5, [{ i: 0, lat: 34.0, lon: 125.0, go: false }]).fail === true); }
 // 대기 위치 추천: 부대 이름·팀 수는 그대로, 먼 부대보다 더 많이 막는다
 { const L = J('places.json').units.slice(0, 5).map(u => ({ name: u[0], lat: u[1], lon: u[2], teams: 3, prep: 15 })), q = { ...o, police: [], issued: 0 }, one = [{ lat: c[0], lon: c[1] }], y = e.standby(q, one, L); ok('대기 위치 추천: 부대와 팀 수 그대로', !y.fail && y.units.every((u, i) => u.name === L[i].name && u.teams === 3 && u.prep === 15 && u.lat > 33));

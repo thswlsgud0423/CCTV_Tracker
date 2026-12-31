@@ -132,17 +132,33 @@ def saved(name):
     return os.path.join(HERE, "data", "saved", name + ".json")
 
 
-def archive():
-    """끝났거나 새로 시작한 훈련의 기록을 지우지 않고 '훈련기록' 폴더로 옮긴다."""
-    if os.path.exists(saved("session")):
-        folder = os.path.join(RECORDS, time.strftime("%Y%m%d-%H%M%S"))
-        os.makedirs(folder)
-        for n in ("session", "traffic"):
-            if os.path.exists(saved(n)):
-                os.replace(saved(n), os.path.join(folder, n + ".json"))
-
-
 RECORDS = os.path.join(HERE, "훈련기록")
+
+
+def keep():
+    """진행 중인 훈련을 '훈련기록' 폴더에 저장한다. 같은 훈련을 다시 저장하면 앞에 저장한 것을 새것으로 바꾼다"""
+    with open(saved("session"), encoding="utf-8") as f:
+        me = json.load(f)["id"]
+    folder = os.path.join(RECORDS, time.strftime("%Y%m%d-%H%M%S"))
+    for d in os.listdir(RECORDS) if os.path.isdir(RECORDS) else []:
+        try:
+            with open(os.path.join(RECORDS, d, "session.json"), encoding="utf-8") as f:
+                if json.load(f)["id"] == me:
+                    folder = os.path.join(RECORDS, d)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    os.makedirs(folder, exist_ok=True)
+    for n in ("traffic", "session"):
+        if os.path.exists(saved(n)):
+            shutil.copyfile(saved(n), os.path.join(folder, n + ".new"))
+            os.replace(os.path.join(folder, n + ".new"), os.path.join(folder, n + ".json"))
+
+
+def finish():
+    """훈련을 끝내고 이어하기용 임시 자료를 지운다. 저장해 둔 기록은 그대로 둔다"""
+    for n in ("session", "traffic"):
+        if os.path.exists(saved(n)):
+            os.remove(saved(n))
 
 
 def records():
@@ -367,9 +383,12 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self.headers.get("Origin") != ("http://" if self.server.server_address[0] == "127.0.0.1" else "https://") + self.headers.get("Host"):
             return self.send_error(403)
-        if self.path == "/api/archive":
+        if self.path in ("/api/keep", "/api/finish"):
             with LOCK:
-                archive()
+                try:
+                    keep() if self.path == "/api/keep" else finish()
+                except (OSError, ValueError, KeyError):
+                    return self.send_error(500)
             return self.send_json(b"{}")
         if self.path == "/api/track" and size < 200_000:
             try:

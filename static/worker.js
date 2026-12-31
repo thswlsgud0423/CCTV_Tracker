@@ -7,6 +7,7 @@ onmessage = async ({ data: { id, cmd, a } }) => {
     else if (cmd === "traffic") r = { ...e.setTraffic(a), ...e.congestion() };
     else if (cmd === "start") { r = e.start(a); snaps = r.fail ? [] : [e.snapshot()]; }
     else if (cmd === "standby") { snaps = []; r = e.standby(a.o, a.sites, a.o.units); if (!r.fail) { r.was = e.trial(a.o, a.sites, a.o.units); r.now = e.trial(a.o, a.sites, r.units); if (r.was.fail || r.now.fail) r = r.was.fail ? r.was : r.now; } }
+    else if (cmd === "trial") { snaps = []; r = e.trial(a.o, a.sites, a.o.units); }
     else if (cmd === "cams") { e.setCams(a); r = {}; }
     else if (cmd === "look") { e.restore(snaps[a.base]); r = { list: e.look(a.t) }; }
     else if (cmd === "predict") { e.restore(snaps[a.base]); r = { list: a.at.map(t => e.predict(t, a.wall)) }; }
