@@ -18,6 +18,7 @@
   <button id="finish" hidden>훈련 종료</button>
   <button id="preview" hidden>시뮬레이션으로 보기</button>
   <button id="leave" hidden>시뮬레이션 끝내기</button>
+  <button id="openPast">지난 훈련</button>
   <button id="openSetup">상황 입력</button>
 </header>
 <main>
@@ -36,6 +37,7 @@
       </details>
       <div class="two"><button type="submit" class="main">실제 훈련 시작</button><button type="submit" id="mock">시뮬레이션</button></div>
     </form>
+    <div id="past" hidden></div>
     <div id="caption" hidden></div>
     <div id="ask" hidden></div>
     <div id="view" hidden></div>
@@ -47,13 +49,14 @@
   </section>
   <aside>
     <div id="verdict"></div>
-    <nav><button data-tab="army" class="on">군 명령</button><button data-tab="small">좁은 길</button><button data-tab="cctv">CCTV 확인</button><button data-tab="police">경찰 · 역 · 항구</button></nav>
+    <nav><button data-tab="army" class="on">군 명령</button><button data-tab="place">팀 위치</button><button data-tab="small">좁은 길</button><button data-tab="cctv">CCTV 확인</button><button data-tab="police">경찰 · 역 · 항구</button></nav>
     <div id="table"></div>
   </aside>
 </main>
 <footer>
   <button id="play" class="main">시뮬레이션 시작</button>
-  <label class="sm">속도<select id="speed"><option value="1">실제 속도</option><option value="10">10배</option><option value="30">30배</option><option value="60" selected>60배</option><option value="120">120배</option></select></label>
+  <button id="again" hidden>새 도주자로</button>
+  <label class="sm sp">속도<select id="speed"><option value="1">실제 속도</option><option value="10">10배</option><option value="30">30배</option><option value="60" selected>60배</option><option value="120">120배</option></select></label>
   <div id="line"><div id="marks"></div><input id="time" type="range" min="0" max="200" step="0.1" value="0" aria-label="시각"></div>
   <label class="sm">가상 CCTV<select id="auto"><option value="10">10분 전 영상에서 발견</option><option value="1">바로 발견</option><option value="off">발견 못 함</option></select></label>
   <label class="sm"><input id="truth" type="checkbox" checked>도주 차량 보기</label>

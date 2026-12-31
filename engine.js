@@ -658,7 +658,42 @@ function createEngine(g, places, nar) {
     for (const i in x.team) { const L = S.teams[i].legs, l = L[L.length - 1], d = x.team[i]; if (l && d) L[L.length - 1] = { ...l, at: l.at.map(a => a + d), nodes: l.nodes.map(([v, a]) => [v, a + d]) }; }
     S.cops = S.cops.filter(c => !lost.has(c.id)); for (const c of S.cops) if (x.cop[c.id] !== undefined) c.ready = x.cop[c.id];
   }
+  // 사람이 알려 준 팀 위치를 넣는다. 명령은 그대로 두고 도착 시각만 새 위치에서 다시 구한다
+  // list: [{i: 팀 번호, lat, lon, go}]. go: 맡은 길목으로 계속 간다, 아니면 그 자리에 머물러 맡은 길목이 빈다
+  const AT_POST = .5;                                 // 길목에서 이 거리(km) 안이면 도착한 것으로 본다
+  function place(t, list) {
+    const done = [], name = i => S.teams[i].id;
+    for (const { i, lat: la, lon: lo } of list) { const v = nearest(la, lo); if (!S.teams[i]) return { fail: true, t, why: "없는 팀입니다." }; if (dist(la, lo, lat[v], lon[v]) > 5) return { fail: true, t, why: `"${name(i)}" 위치가 큰길에서 5km 넘게 떨어져 있습니다. 위치를 확인하세요.` }; }
+    for (const { i, lat: la, lon: lo, go } of list) {
+      const team = S.teams[i], last = team.legs[team.legs.length - 1], base = units[team.unit], here = [lo, la];
+      const from0 = last ? last.xy[0] : [base.lon, base.lat], ready = last ? last.at[0] : (S.o.issued || 0) + base.prep, wait = ready > t && dist(la, lo, from0[1], from0[0]) < 1 ? ready : t;   // 아직 출발 전인 자리 근처면 준비가 끝난 뒤에, 처음 계산과 같은 곳에서 떠난다
+      const v = wait > t ? (last ? last.nodes[0][0] : base.node) : nearest(la, lo), walk = wait > t ? 0 : dist(la, lo, lat[v], lon[v]) / 30 * 60;
+      const mine = p => p.team === i, p = S.posts.find(mine) || S.pending.find(mine), s = S.small.find(mine), goal = p ? from[p.k] : s && s.at >= 0 ? s.at : -1, stand = z => ({ xy: [here], at: [t], nodes: [[v, z]] }), put = x => { const f = q => mine(q) ? { ...q, ...x } : q; S.posts = S.posts.map(f); S.pending = S.pending.map(f); };
+      const spot = p ? [lat[goal], lon[goal]] : s ? [s.lat, s.lon] : null, near = spot && (dist(la, lo, spot[0], spot[1]) < AT_POST || !!p && dist(la, lo, p.lat, p.lon) < AT_POST);
+      if (go && near) { if (p) put({ arrive: t, depart: null, stay: true, hold: false, est: false }); else S.small = S.small.map(q => mine(q) ? { ...q, arrive: t, ok: t <= q.due } : q); team.legs.push({ xy: [here], at: [t], nodes: [[goal, t]] }); done.push({ i, how: "at", k: p ? p.k : null, small: s && [s.lat, s.lon] }); continue; }
+      if (!go || goal < 0) { if (p) put({ team: null, arrive: null, depart: null, stay: false, hold: false }); if (s) S.small = S.small.map(q => mine(q) ? { ...q, team: undefined, arrive: null, ok: false } : q); team.legs.push(stand(Math.max(wait, t + walk))); done.push({ i, how: "here" }); continue; }
+      const r = dijkstra([[v, wait + walk]], S.o.arm, INF, wa); if (!(r.D[goal] < INF)) return { fail: true, t, why: `"${name(i)}" 위치에서 맡은 길목까지 이어지는 길을 찾지 못했습니다.` };
+      const l = leg(r.via, r.D, goal), end = last ? Math.max(0, last.nodes[last.nodes.length - 1][1] - last.at[last.at.length - 1]) : 0; l.xy.unshift(here); l.at.unshift(wait); if (s) l.nodes[l.nodes.length - 1][1] += end;
+      if (p) put({ arrive: r.D[goal], depart: wait, stay: false, hold: false, due: p.due ?? p.enemy, est: guess(r.via, goal) }); else { const a = r.D[goal] + end; S.small = S.small.map(q => mine(q) ? { ...q, arrive: a, ok: a <= q.due } : q); }
+      team.legs.push(l); done.push({ i, how: wait > t ? "wait" : "go", at: wait, k: p ? p.k : null, small: s && [s.lat, s.lon] });
+    }
+    return { t, posts: S.posts, wait: S.pending, small: S.small, teams: S.teams, done, ...worth() };
+  }
+  function worth() {                                  // 바뀐 도착 시각으로 다시 센 유력 경로 차단 비율과 가장 먼저 만날 곳
+    const R = S.R || [], ok = new Set(S.posts.filter(p => Math.min(p.arrive ?? INF, p.cop ? p.cop.arrive : INF) <= (p.enemy ?? INF)).map(p => p.k)); return { pct: R.length ? R.filter(q => q.some(k => ok.has(k))).length / R.length * 100 : 0, meet: R.length ? meet(S.posts, R, S.D) : null };
+  }
+  // 뚫린 길목(open)에 남는 팀을 보낸다. 제시간에 닿는 팀이 있을 때만 바꾸고 나머지 길목은 건드리지 않아, 지금보다 나빠지지 않는다
+  function fill(t, open, out) {
+    const gap = S.posts.filter(p => open.includes(p.k)), busy = new Set([...S.posts.filter(p => !p.extra && !open.includes(p.k)), ...S.pending, ...S.small].map(p => p.team).filter(x => x != null)), free = S.teams.map((_, i) => i).filter(i => !busy.has(i) && !out.includes(i)), done = [];
+    const no = { fail: true, t, why: "뚫린 길목에 도주자보다 먼저 닿을 수 있는 남는 팀이 없습니다. 지금 명령을 그대로 둡니다." }; if (!gap.length || !free.length) return no;
+    const same = new Map(), run = free.map(i => { const [v, a] = where(t, S.teams[i]), q = v + "|" + a; if (!same.has(q)) same.set(q, { a, r: dijkstra([[v, a + 5]], S.o.arm, INF, wa) }); return same.get(q); }), enemy = gap.map(p => p.enemy ?? INF), ofP = assign(run.map(x => gap.map(p => x.r.D[from[p.k]])), enemy, gap.map(p => p.share || 0));
+    const sent = new Map(); gap.forEach((p, j) => { const x = ofP[j]; if (x >= 0 && free[x] !== p.team && run[x].r.D[from[p.k]] <= enemy[j]) sent.set(p.k, x); }); if (!sent.size) return no; const moved = new Set([...sent.values()].map(x => free[x])), off = [];
+    S.posts = S.posts.map(p => { const x = sent.get(p.k); if (x === undefined) return moved.has(p.team) ? { ...p, team: null, arrive: null, depart: null, stay: false } : p; if (p.team !== null && !moved.has(p.team)) off.push(p.team);
+      const { a, r } = run[x]; S.teams[free[x]].legs.push(leg(r.via, r.D, from[p.k])); done.push({ i: free[x], how: "sent", k: p.k }); return { ...p, team: free[x], arrive: r.D[from[p.k]], depart: a + 5, stay: false, hold: false, due: p.enemy ?? p.due, est: guess(r.via, from[p.k]) }; });
+    for (const i of off) { const [v, a] = where(t, S.teams[i]); S.teams[i].legs.push({ xy: [[lon[v], lat[v]]], at: [a], nodes: [[v, a]] }); done.push({ i, how: "here" }); }
+    return { t, posts: S.posts, wait: S.pending, small: S.small, teams: S.teams, done, ...worth() };
+  }
   const copy = s => s && ({ ...s, cops: s.cops.map(c => ({ ...c })), teams: s.teams.map(t => ({ ...t, legs: t.legs.slice() })) }), snapshot = () => copy(S);
-  return { N, M, setTraffic, roads, start, sight, advance, nearest, minCut, dijkstra, outside, snapshot, congestion, adjust, setCams, look, reach, predict, runaway, restore: s => { S = copy(s); }, state: () => S, from, to, lat, lon };
+  return { N, M, setTraffic, roads, start, sight, advance, place, fill, nearest, minCut, dijkstra, outside, snapshot, congestion, adjust, setCams, look, reach, predict, runaway, restore: s => { S = copy(s); }, state: () => S, from, to, lat, lon };
 }
 if (typeof module !== "undefined") module.exports = createEngine;
