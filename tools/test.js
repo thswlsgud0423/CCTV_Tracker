@@ -65,6 +65,10 @@ if (a.fail) console.log('  전진 안 함:', a.why); else {
   { const all = e.place(7, on.slice(0, 12).map(p => ({ i: p.team, lat: from(p.k)[0], lon: from(p.k)[1], go: false }))); ok('  길목을 비우면 차단 비율이 늘지 않음', !all.fail && all.pct <= q.pct + 1e-9, `${q.pct.toFixed(0)}→${all.pct.toFixed(0)}%`); e.restore(snap); }
   const s = e.sight(75, c[2], c[3]); ok('  다음 포착은 고친 위치에서 출발', !s.fail && s.posts.every(p => p.depart === null || p.arrive >= p.depart - 1e-6));
   e.restore(s0); ok('  도로에서 먼 위치는 거절', e.place(5, [{ i: 0, lat: 34.0, lon: 125.0, go: false }]).fail === true); }
+// 대기 위치 추천: 부대 이름·팀 수는 그대로, 먼 부대보다 더 많이 막는다
+{ const L = J('places.json').units.slice(0, 5).map(u => ({ name: u[0], lat: u[1], lon: u[2], teams: 3, prep: 15 })), q = { ...o, police: [], issued: 0 }, one = [{ lat: c[0], lon: c[1] }], y = e.standby(q, one, L); ok('대기 위치 추천: 부대와 팀 수 그대로', !y.fail && y.units.every((u, i) => u.name === L[i].name && u.teams === 3 && u.prep === 15 && u.lat > 33));
+  const a = e.trial(q, one, L), b = e.trial(q, one, y.units); ok('  추천 위치가 지금보다 많이 막음', b.pct >= a.pct, `${a.pct.toFixed(0)}→${b.pct.toFixed(0)}%, 평균 ${a.t && a.t.toFixed(0)}→${b.t.toFixed(0)}분`);
+  const two = [...one, { lat: c[2], lon: c[3] }], z = e.standby(q, two, L), m = e.trial(q, two, z.units); ok('  두 곳을 함께 지켜도 계산됨', !z.fail && m.each.length === 2, m.each.map(x => x.toFixed(0)).join('/')); }
 // 실제 사용 조건: 직접 입력한 부대, 7분 늦은 명령, 보고 없는 팀, 고장 난 팀, 3분 지난 포착
 { const P = J('places.json'), base = { ...o, issued: 7, units: P.units.slice(0, 12).map((u, i) => ({ name: '중대' + u[0], lat: u[1], lon: u[2], teams: 4 + i % 3, prep: 10 + i })), police: P.police.slice(0, 48).map(u => ({ name: u[0] + '서', lat: u[1], lon: u[2], cars: 4, prep: 4 })) }, q = e.start(base);
   ok('실사용: 입력한 팀 수 그대로', q.teams.length === base.units.reduce((n, u) => n + u.teams, 0), q.teams.length + '팀');

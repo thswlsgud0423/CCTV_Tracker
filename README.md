@@ -35,6 +35,16 @@ https://thswlsgud0423.github.io/CCTV_Tracker/
 - 뚫린 길목이 생기면 "뚫린 곳에 남는 팀 보내기"로 제시간에 닿는 남는 팀만 보냅니다.
 - "지난 훈련"에서 끝난 훈련과 진행 중인 훈련을 다시 볼 수 있습니다. 시뮬레이션은 저장하지 않으며, 끝난 직후 "다시 보기"로 봅니다.
 
+## 훈련 전 부대 대기 위치 추천
+
+"상황 입력"의 "훈련 전: 부대 대기 위치 추천"에 지킬 곳을 적으면(5곳까지), 같은 부대와 팀 수로 더 많이, 더 일찍 막는 자리를 찾아 지금 위치와 비교합니다. 가상 도주자로 잰 값이며 실제 검거율이 아닙니다.
+
+## 참고한 연구
+
+- van Droffelaar, Kwakkel, Mense, Verbraeck (2025), The Effect of Models of Fugitive Behavior on Police Interception Strategies. 침착한 도주자와 당황한 도주자를 섞어 경로를 뽑습니다. https://doi.org/10.1007/978-3-031-91782-0_5
+- Berman, Larson, Fouska (1992), Optimal location of discretionary service facilities. 대기 위치 추천이 쓰는 흐름 차단 문제입니다. https://doi.org/10.1287/trsc.26.3.201
+- 효과는 `tools/cross.js`(도주자 성향별)와 `tools/standby.js`(대기 위치)로 잽니다.
+
 ## 알아둘 점
 
 - 같은 차인지는 사람이 확인해야 합니다. 번호판은 읽지 않습니다.

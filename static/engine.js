@@ -97,6 +97,8 @@ function createEngine(g, places, nar) {
   }
 
   function rng(a) { return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+  // 도주자 성향 (van Droffelaar 외 2025, 경찰 전문가 면담에 바탕): 침착한 도주자는 카메라 한 대를 30초 돌아가는 것만큼 꺼리고, 당황한 도주자는 넓고 빠른 길을 고른다
+  let MIX = true; const HOT = [.65, .7, .9, 1.2, 1.4], shy = k => .5 * Math.min(4, camOn && camOn.has(k) ? camOn.get(k).size : 0);
   // 도로 선호를 흔들어 만든 도주 경로 표본. 길목의 중요도와 경찰 선점 위치를 정하는 데 쓴다
   // aim: 진행 방향을 확인한 포착. { k: 달리던 구간, to: 목적지 후보의 무게, head: 앞길 방위 }
   function sampleRoutes(src, isOut, D, near, trees = 14, per = 60, seed = 7, aim = null) {
@@ -105,8 +107,8 @@ function createEngine(g, places, nar) {
     // 8분 달린 뒤 앞길 쪽에 있는 경로를 많이, 되돌아간 경로는 드물게 남긴다
     const keeps = p => { if (!aim || aim.head == null) return true; let x = 0, v = root; for (const k of p) { x += w[k]; v = to[k]; if (x > 8) break; } return v === root || r() < Math.exp(2.2 * (Math.cos(bearing(root, v) - aim.head) - 1)); };
     for (let a = 0; a < trees; a++) {
-      const like = [.8, .8, .9, 1, 1.1].map(x => x * (.7 + .6 * r())), nm = Float64Array.from(g.names, () => .7 + .8 * r());
-      for (let k = 0; k < M; k++) W[k] = w[k] * like[cls[k]] * nm[g.e[6 * k + 5]]; if (back !== undefined) W[back] += 15;   // 바로 유턴하는 일은 드물다
+      const kind = MIX ? a % 3 : 0, like = (kind === 2 ? HOT : [.8, .8, .9, 1, 1.1]).map(x => x * (.7 + .6 * r())), nm = Float64Array.from(g.names, () => .7 + .8 * r());
+      for (let k = 0; k < M; k++) W[k] = w[k] * like[cls[k]] * nm[g.e[6 * k + 5]] + (kind === 1 ? shy(k) : 0); if (back !== undefined) W[back] += 15;   // 바로 유턴하는 일은 드물다
       const { via } = dijkstra([[root, 0]], 1, near * 2.5, W);
       for (let b = 0, n = 0; b < per * (aim ? 8 : 1) && n < per; b++) { const p = pathTo(via, dst[Math.floor(r() * dst.length)]); if (!p.length || !keeps(p)) continue; if (k0 >= 0 && src === from[k0]) p.unshift(k0); R.push(p); n++; }
     }
@@ -323,6 +325,31 @@ function createEngine(g, places, nar) {
   let S = null;                                       // 현재 상황
   const units0 = places.units.map(u => ({ name: u[0], lat: u[1], lon: u[2], node: nearest(u[1], u[2]) }));
   const police0 = places.police.map(p => ({ name: p[0], lat: p[1], lon: p[2], node: nearest(p[1], p[2]) })); let units = units0, police = police0;
+  // ───────── 훈련 전: 부대를 어디에 대기시키면 가장 많이, 일찍 막는가 ─────────
+  // 흐름 차단 위치 문제(Berman 외 1992)를 욕심쟁이로 푼다. 부대를 하나씩, 남은 도주 경로를 가장 많이 끊는 자리에 놓는다
+  // sites: 지킬 곳 [{lat, lon}], list: 부대 [{name, lat, lon, teams, prep}]. 이름과 팀 수는 그대로 두고 자리만 새로 고른다
+  function standby(o, sites, list) {
+    const src = sites.map(p => nearest(p.lat, p.lon)), Ds = src.map(v => dijkstra([[v, -o.gap]], o.fug).D), Rs = src.map((v, j) => sampleRoutes(v, outside(Ds[j], 100), Ds[j], 140, 12, 25, 31 + j)); if (Rs.some(R => !R.length)) return { fail: true, why: "이 위치에서는 도주 경로를 만들 수 없습니다. 다른 위치를 고르세요." };
+    // 후보: 경로가 많이 지나는 교차로를 5km 간격으로
+    const flow = new Float64Array(N); Rs.forEach((R, j) => R.forEach(p => { for (const k of p) if (Ds[j][from[k]] < 100) flow[from[k]] += 1 / R.length; })); const cand = []; for (const v of Array.from({ length: N }, (_, i) => i).filter(i => flow[i] > 0 && core[i]).sort((a, b) => flow[b] - flow[a])) { if (cand.length >= 110) break; if (cand.every(c => dist(lat[c], lon[c], lat[v], lon[v]) > 5)) cand.push(v); }
+    const run = new Map(cand.map(v => [v, dijkstra([[v, 0]], o.arm, 90, wa).D])), gain = (d) => 1 - .5 * Math.min(1, Math.max(0, d) / 90);   // 같은 비율이면 일찍 막는 곳
+    const best = Rs.map(R => new Float64Array(R.length)), order = list.map((u, i) => i).sort((a, b) => list[b].teams - list[a].teams), put = [], taken = new Map();
+    const tryAt = (v, u) => { const X = run.get(v); let sum = 0; const news = []; Rs.forEach((R, j) => { const D = Ds[j], cur = best[j].slice(); for (let n = 0; n < u.teams; n++) { const g = new Map(); R.forEach((p, r) => { for (const k of p) { const f = from[k]; if (X[f] + u.prep > D[f] - 1) continue; const d = gain(D[f]) - cur[r]; if (d > 0) g.set(k, (g.get(k) || 0) + d); } }); let b = -1, m = 0; for (const [k, x] of g) if (x > m) { m = x; b = k; } if (b < 0) break; sum += m / R.length; const q = gain(D[from[b]]); R.forEach((p, r) => { if (cur[r] < q && p.includes(b)) cur[r] = q; }); } news.push(cur); }); return { sum, news }; };
+    let top = null; for (const i of order) { const u = list[i], key = u.teams + "|" + u.prep; let b = null;                       // 게으른 욕심쟁이: 이득은 줄기만 하므로 앞서 구한 값이 큰 후보부터 다시 센다
+      if (!top || top.key !== key) top = { key, L: cand.map(v => [v, INF]) }; for (;;) { top.L.sort((p, q) => q[1] - p[1]); const [v, old] = top.L[0]; if (b && b.v === v) break; const x = tryAt(v, u); top.L[0][1] = x.sum; if (!b || x.sum > b.x.sum) b = { v, x }; if (top.L[1] === undefined || b.x.sum >= Math.max(...top.L.filter(q => q[0] !== b.v).map(q => q[1])) - 1e-9) break; }
+      b.x.news.forEach((c, j) => { best[j] = c; }); put.push([i, b.v]); }
+    // 팀 수와 준비시간이 같은 부대끼리는 지금 있는 곳에서 덜 움직이도록 바꿔 맡는다
+    const seat = new Map(put); for (let turn = 0, more = true; more && turn < 20; turn++) { more = false; for (const a of seat.keys()) for (const b of seat.keys()) { if (a >= b || list[a].teams !== list[b].teams || list[a].prep !== list[b].prep) continue; const d = (i, v) => dist(list[i].lat, list[i].lon, lat[v], lon[v]), p = seat.get(a), q = seat.get(b); if (d(a, q) + d(b, p) < d(a, p) + d(b, q) - .1) { seat.set(a, q); seat.set(b, p); more = true; } } }
+    return { units: list.map((u, i) => { const v = seat.get(i), k = out1(v); return { ...u, lat: lat[v], lon: lon[v], town: describe(k).town, road: describe(k).road }; }) };
+  }
+  // 부대 자리를 견준다: 성향이 다른 가상 도주자들을 처음 명령만으로(CCTV 포착 없이) 몇 %, 평균 몇 분에 막는가
+  function trial(o, sites, list) {
+    let all = 0, got = 0, sum = 0; const each = [];
+    for (const p of sites) { const r = start({ ...o, ...p, units: list }); if (r.fail) return r; const at = new Map(r.posts.map(q => [q.k, q.team === null ? INF : q.arrive])); let a = 0, g = 0;
+      for (const m of [false, true, "cool", "hot"]) for (let n = 0; n < 9; n++) { const f = runaway(9001 + n * 7919, m, true); if (f.fail) continue; a++; const h = f.edges.find(([k, t]) => at.get(k) <= t); if (h) { g++; sum += h[1]; } } all += a; got += g; each.push(g / Math.max(1, a) * 100); }
+    return { pct: got / Math.max(1, all) * 100, t: got ? sum / got : null, each };
+  }
+  const out1 = v => { let b = -1; for (let k = 0; k < M; k++) if (from[k] === v && (b < 0 || cls[k] < cls[b])) b = k; return b; };
   function post(k, x) { const d = describe(k), s = shape(k); return { k, ...d, line: s, ...x }; }
 
   function start(o) {
@@ -639,13 +666,23 @@ function createEngine(g, places, nar) {
   }
   // ───────── 시뮬레이션의 가상 도주 차량: 유력 경로와 같은 방식으로 뽑되 씨앗이 달라 어느 길인지 미리 알 수 없다 ─────────
   // bend: 도중에 방향을 꺾는 도주자. 25~45분 거리의 아무 곳에 들렀다가 다른 쪽으로 빠져나간다
-  function runaway(seed, bend = false) {
+  // 논문의 두 성향으로 달리는 도주자. 정해 둔 비율로 길을 잘못 들고, 그때마다 거기서 다시 길을 찾는다
+  function flight(r, mode) {
+    const T = outside(S.D, 85), dst = [], W = new Float64Array(M), nm = Float64Array.from(g.names, () => .9 + .2 * r()), wrong = mode === "hot" ? .05 + .05 * r() : .02 + .03 * r(); for (let i = 0; i < N; i++) if (T[i] && S.D[i] < 125) dst.push(i); const goal = dst[Math.floor(r() * dst.length)];
+    for (let k = 0; k < M; k++) W[k] = w[k] * nm[g.e[6 * k + 5]] * (mode === "hot" ? HOT[cls[k]] : 1) + (mode === "cool" ? shy(k) : 0);
+    const out = Array.from({ length: N }, () => []); for (let k = 0; k < M; k++) out[from[k]].push(k);
+    const path = []; let at = S.src, prev = -1, plan = pathTo(dijkstra([[at, 0]], 1, INF, W).via, goal);
+    while (at !== goal && path.length < 900) { let k = plan.shift(); if (k === undefined) break; if (prev >= 0 && r() < wrong) { const o = out[at].filter(j => j !== k && to[j] !== from[prev]); if (o.length) { k = o[Math.floor(r() * o.length)]; plan = pathTo(dijkstra([[to[k], 0]], 1, INF, W).via, goal); } } path.push(k); prev = k; at = to[k]; }
+    return path;
+  }
+  function facing(c) { const [name, la, lo] = camAt[c.i], W = ways(la, lo, name); c.name = name; c.lat = la; c.lon = lo; c.way = W.reduce((a, b) => Math.cos(b.head - c.head) > Math.cos(a.head - c.head) ? b : a); if (Math.cos(c.way.head - c.head) < .3) c.way = null; return c; }   // 지나간 카메라에서 본 진행 방향
+  function runaway(seed, bend = false, bare = false) {   // bare: 카메라 방향은 나중에 facing 으로 구한다
     const r = rng(seed + 1000), R = sampleRoutes(S.src, outside(S.D, 85), S.D, 125, 3, 12, seed + 1000); if (!R.length) return { fail: true, why: "이 위치에서는 가상 도주 경로를 만들 수 없습니다." };
-    let path = R[Math.floor(r() * R.length)]; if (bend) { const mid = []; for (let i = 0; i < N; i++) if (S.D[i] > 25 && S.D[i] < 45) mid.push(i); const m = mid[Math.floor(r() * mid.length)], A = dijkstra([[S.src, 0]]), B = dijkstra([[m, 0]]), far = []; for (let i = 0; i < N; i++) if (S.D[i] > 85 && S.D[i] < 125 && Math.cos(bearing(m, i) - bearing(S.src, m)) < .5) far.push(i); if (m !== undefined && far.length) path = [...pathTo(A.via, m), ...pathTo(B.via, far[Math.floor(r() * far.length)])]; }
+    let path = R[Math.floor(r() * R.length)]; if (bend === "cool" || bend === "hot") path = flight(r, bend); else if (bend) { const mid = []; for (let i = 0; i < N; i++) if (S.D[i] > 25 && S.D[i] < 45) mid.push(i); const m = mid[Math.floor(r() * mid.length)], A = dijkstra([[S.src, 0]]), B = dijkstra([[m, 0]]), far = []; for (let i = 0; i < N; i++) if (S.D[i] > 85 && S.D[i] < 125 && Math.cos(bearing(m, i) - bearing(S.src, m)) < .5) far.push(i); if (m !== undefined && far.length) path = [...pathTo(A.via, m), ...pathTo(B.via, far[Math.floor(r() * far.length)])]; }
     const v = S.o.fug * (.75 + .25 * r()), edges = [], pts = [], cams = []; let x = S.seen0;
     for (const k of path) { const d = w[k] / v, L = shape(k), s = [0]; edges.push([k, x]); for (let j = 1; j < L.length; j++) s.push(s[j - 1] + dist(L[j - 1][1], L[j - 1][0], L[j][1], L[j][0])); const all = s[s.length - 1] || 1; L.forEach((q, j) => { if (j || !pts.length) pts.push([q[0], q[1], x + d * s[j] / all]); });
       for (const i of camOn && camOn.get(k) || []) { let m = INF, f = 0; L.forEach((q, j) => { const z = dist(q[1], q[0], camAt[i][1], camAt[i][2]); if (z < m) { m = z; f = s[j] / all; } }); if (!cams.some(c => c.i === i)) cams.push({ i, t: x + d * f, head: bearing(from[k], to[k]) }); } x += d; }
-    for (const c of cams) { const [name, la, lo] = camAt[c.i], W = ways(la, lo, name); c.name = name; c.lat = la; c.lon = lo; c.way = W.reduce((a, b) => Math.cos(b.head - c.head) > Math.cos(a.head - c.head) ? b : a); if (Math.cos(c.way.head - c.head) < .3) c.way = null; }
+    if (!bare) cams.forEach(facing);
     return { edges, pts, cams: cams.sort((a, b) => a.t - b.t), end: x };
   }
 
@@ -694,6 +731,6 @@ function createEngine(g, places, nar) {
     return { t, posts: S.posts, wait: S.pending, small: S.small, teams: S.teams, done, ...worth() };
   }
   const copy = s => s && ({ ...s, cops: s.cops.map(c => ({ ...c })), teams: s.teams.map(t => ({ ...t, legs: t.legs.slice() })) }), snapshot = () => copy(S);
-  return { N, M, setTraffic, roads, start, sight, advance, place, fill, nearest, minCut, dijkstra, outside, snapshot, congestion, adjust, setCams, look, reach, predict, runaway, restore: s => { S = copy(s); }, state: () => S, from, to, lat, lon };
+  return { N, M, setTraffic, roads, start, sight, advance, place, fill, standby, trial, facing, mix: x => { MIX = x; }, nearest, minCut, dijkstra, outside, snapshot, congestion, adjust, setCams, look, reach, predict, runaway, restore: s => { S = copy(s); }, state: () => S, from, to, lat, lon };
 }
 if (typeof module !== "undefined") module.exports = createEngine;

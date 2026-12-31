@@ -27,6 +27,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(480px,34vw);min-hei
 #setup input,#setup select{width:100%;color:var(--text);font-size:14px}
 #setup .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 #setup details label{margin-top:8px}
+#advice p{margin:10px 0 6px;font-size:13px}#advice b{font-weight:600}#advice small{display:block;color:var(--dim);font-size:12.5px;margin-bottom:6px}#advice div{padding:5px 0;border-top:1px solid var(--line);font-size:13px}#suggest,#advice button{margin-top:8px}
 summary{cursor:pointer;color:var(--dim)}
 #caption{position:absolute;left:50%;top:14px;transform:translateX(-50%);max-width:min(620px,80%);padding:10px 16px;background:rgba(17,20,24,.92);border-left:3px solid var(--text);font-size:16px;z-index:3}
 #caption.bad{border-color:var(--bad)}

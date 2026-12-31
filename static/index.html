@@ -26,6 +26,10 @@
       <label>도주 위치 (비우면 지도에서 클릭)<input id="spot" placeholder="52S CD 1234 5678 또는 35.16, 126.79"></label>
       <div class="two"><label>마지막 확인<input id="seen" type="time" required></label><label>발견<input id="found" type="time" required></label></div>
       <label>군 부대: 이름, 좌표, 팀 수, 준비시간(분)<textarea id="units" rows="6" spellcheck="false" placeholder="1중대, 35.24, 126.70, 5, 15&#10;2중대, 52S CD 1234 5678, 4, 20"></textarea></label>
+      <details id="stand"><summary>훈련 전: 부대 대기 위치 추천</summary>
+        <label>지킬 곳: 한 줄에 하나씩 좌표 (비우면 도주 위치)<textarea id="sites" rows="2" spellcheck="false" placeholder="35.16, 126.79"></textarea></label>
+        <button type="button" id="suggest">추천 위치 찾기</button><div id="advice"></div>
+      </details>
       <label>경찰: 이름, 좌표, 차량 수, 준비시간(분)<textarea id="police" rows="4" spellcheck="false" placeholder="북부서, 35.19, 126.905, 4, 4"></textarea></label>
       <label class="check"><input id="nomap" type="checkbox">위성지도 끄기 (보는 지역이 지도 회사로 전송되지 않음)</label>
       <label>CCTV 포착 뒤 포위망 갱신<select id="move"><option value="1">되도록 움직이지 않음</option><option value="2" selected>크게 줄 때만 이동</option><option value="5">좁히기 우선</option></select></label>
