@@ -109,7 +109,7 @@ function addLayers(roads) {
   icon("p-bad", x => { x.fillStyle = "#c21f1f"; x.strokeStyle = "#fff"; x.lineWidth = 1.8; x.fillRect(5, 5, 16, 16); x.strokeRect(5, 5, 16, 16); x.beginPath(); x.moveTo(9, 9); x.lineTo(17, 17); x.moveTo(17, 9); x.lineTo(9, 17); x.stroke(); });
   icon("h-ok", x => { x.fillStyle = C.cop; x.beginPath(); x.arc(9, 9, 4.5, 0, 7); x.fill(); }, 18); icon("h-wait", x => { x.strokeStyle = C.text; x.lineWidth = 1.6; x.beginPath(); x.arc(9, 9, 4, 0, 7); x.stroke(); }, 18); icon("h-bad", x => { x.fillStyle = "#c21f1f"; x.strokeStyle = "#fff"; x.lineWidth = 1.4; x.beginPath(); x.arc(9, 9, 5.5, 0, 7); x.fill(); x.stroke(); }, 18);
   map.setTerrain({ source: "dem", exaggeration: 1.3 });
-  for (const s of ["jam", "slow", "likely", "likelyno", "small", "smallpt", "guess", "trail", "fugitive", "mask", "reach", "ranges", "ring", "paths", "posts", "teams", "hubs", "bases", "foe", "cams", "pins"]) map.addSource(s, { type: "geojson", data: FC([]) });
+  for (const s of ["jam", "slow", "likely", "likelyno", "small", "smallpt", "guess", "trail", "fugitive", "mask", "reach", "ranges", "ring", "paths", "posts", "teams", "hubs", "bases", "foe", "cams", "pins", "outs"]) map.addSource(s, { type: "geojson", data: FC([]) });
   map.addSource("own", { type: "geojson", data: F(roads) });
   const L = (id, source, type, paint, layout = {}, more = {}) => map.addLayer({ id, source, type, paint, layout, ...more }), txt = { "text-font": ["Noto Sans Regular"], "text-size": 12 }, halo = { "text-color": C.text, "text-halo-color": "#0b0e12", "text-halo-width": 1.4 };
   L("ownroads", "own", "line", { "line-color": "#aab4c2", "line-opacity": .45, "line-width": .8 }, { visibility: "none" });
@@ -126,6 +126,7 @@ function addLayers(roads) {
   L("trail", "trail", "line", { "line-color": "#ff4d4d", "line-width": 2.5, "line-dasharray": [1.5, 1.2] });
   L("paths", "paths", "line", { "line-color": ["get", "c"], "line-width": ["case", ["get", "sel"], 3.5, 1.5], "line-opacity": ["case", ["get", "sel"], 1, .75] });
   map.addLayer({ id: "names", type: "symbol", source: "osm", "source-layer": "place", filter: ["in", ["get", "class"], ["literal", ["city", "town"]]], layout: { ...txt, "text-field": ["coalesce", ["get", "name:ko"], ["get", "name"]], "text-size": ["match", ["get", "class"], "city", 14, 12] }, paint: { ...halo, "text-color": "#d3d8de" } });
+  L("outs", "outs", "circle", { "circle-radius": 7, "circle-color": C.run, "circle-stroke-color": "#0b0e12", "circle-stroke-width": 2 }); L("outsno", "outs", "symbol", halo, { ...txt, "text-field": ["get", "n"], "text-size": 13, "text-offset": [0, 1], "text-anchor": "top" });
   L("bases", "bases", "symbol", halo, { ...txt, "icon-image": "base", "icon-allow-overlap": true, "icon-size": ["case", ["has", "n"], 1.3, .85], "text-field": ["coalesce", ["get", "n"], ""], "text-offset": [0, 1], "text-anchor": "top", "text-optional": true });
   icon("cam", x => { x.fillStyle = "#0b0e12"; x.strokeStyle = "#f6f7f9"; x.lineWidth = 1.4; x.fillRect(3, 6, 10, 8); x.strokeRect(3, 6, 10, 8); x.beginPath(); x.moveTo(13, 9); x.lineTo(18, 6); x.lineTo(18, 14); x.lineTo(13, 11); x.closePath(); x.fillStyle = "#f6f7f9"; x.fill(); }, 21);
   L("cams", "cams", "symbol", {}, { "icon-image": "cam", "icon-allow-overlap": false, "icon-size": ["interpolate", ["linear"], ["zoom"], 9, .7, 12, 1] }, { minzoom: 9 });
@@ -184,6 +185,7 @@ function draw(force) {
   const zone = both && p.kind === "advance" ? prev : p; set("reach", preview ? preview.reach : F(contour(zone.inNeg, -Math.max(t, zone.t + .5)), { n: zone.kind === "sight" ? `포착 뒤 ${Math.max(1, Math.round(t - zone.seen))}분 동안 갈 수 있는 곳` : "" }));
   const teams = [], paths = [];
   p.teams.forEach((x, i) => { const { w, post } = whereNow(p, p0, i, t); if (!w) return; if (!w.moving && !p.posts.some(q => q.team === i) && !(p.small || []).some(q => q.team === i) && !p.wait.some(q => q.team === i)) teams.push(PT(...w.xy, { tm: i })); if (w.moving && !(live && post && post.rep && !post.stay && !post.rep.dep)) { teams.push(PT(...w.xy, { tm: i })); const q = p.posts.find(q => q.team === i); paths.push(F({ type: "LineString", coordinates: w.rest }, { c: q && status(q, t).kind === "bad" ? C.bad : "#8abbff", sel: !!q && q.k === sel })); } });
+  askExits(); set("outs", FC(tab === "cctv" ? outs.filter(x => outAll || x.top).map(x => PT(x.lon, x.lat, { n: hm(x.from) })) : []));
   set("teams", FC(tab === "place" ? [] : teams)); set("paths", FC(paths)); pins(p, p0, t);
   drawSim(); forecast(p, p0);
   const st = p.posts.map(q => [q, status(q, t)]), shut = p.closeAt <= t, oldOn = p.releaseAt > t ? p.wait : [], key = [idx, live && Math.floor(t), follow, sel, tab, oldOn.length, shut, t < 60, ...st.map(([, s]) => s.text + (s.sub || "")), (p.small || []).filter(s => s.ok && s.arrive <= t).length, ...hubs.map(h => h.arrive <= t)].join();
@@ -232,7 +234,7 @@ function table(p, st, oldOn) {
   } else if (tab === "army") {
     const rank = s => s.open ? 0 : s.kind === "bad" ? 1 : 2, rows = [...st].sort(([a], [b]) => rank(status(a, p.t)) - rank(status(b, p.t)) || (a.stay ? 1 : 0) - (b.stay ? 1 : 0) || b.share - a.share);
     const by = new Map(st.map(([q, s]) => [q.k, [q, s]])), first = q => Math.min(q.arrive ?? Infinity, q.cop ? q.cop.arrive : Infinity);
-    h = foreTable() + `<div class="top"><h2>먼저 막을 곳${p.heading ? ` <small>${p.heading}쪽으로 이동한 것으로 보고 계산</small>` : ""}</h2>` + p.likely.top.map((x, i) => { const [q] = by.get(x.k), f = first(q), who = f === Infinity ? "막을 팀 없음" : f <= now ? "막음" : `${q.arrive !== null && q.arrive <= f ? "군" : "경찰"} ${hmUp(f)}`; return `<div data-k="${q.k}"><b>${i + 1}</b><span>${esc(q.town)} ${esc(q.road)}</span><em>${Math.round(x.p)}%</em><i class="${isOpen(q) ? "bad" : f <= now ? "ok" : ""}">${who}</i></div>`; }).join("") + "</div>";
+    h = foreTable() + exitHint() + `<div class="top"><h2>먼저 막을 곳${p.heading ? ` <small>${p.heading}쪽으로 이동한 것으로 보고 계산</small>` : ""}</h2>` + p.likely.top.map((x, i) => { const [q] = by.get(x.k), f = first(q), who = f === Infinity ? "막을 팀 없음" : f <= now ? "막음" : `${q.arrive !== null && q.arrive <= f ? "군" : "경찰"} ${hmUp(f)}`; return `<div data-k="${q.k}"><b>${i + 1}</b><span>${esc(q.town)} ${esc(q.road)}</span><em>${Math.round(x.p)}%</em><i class="${isOpen(q) ? "bad" : f <= now ? "ok" : ""}">${who}</i></div>`; }).join("") + "</div>";
     h += `<table><thead><tr><th>팀</th><th>막을 곳</th><th>출발</th><th>시한</th><th>도착</th><th>상태</th></tr></thead><tbody>` + rows.map(([q, s]) => `<tr data-k="${q.k}" class="${q.k === sel ? "sel" : ""}"><td class="t">${q.team === null ? (q.cop ? `경찰 ${esc(q.cop.id)}` : "없음") : unitName(p.teams[q.team].id)}</td><td>${esc(q.town)} ${esc(q.road)}<small>${esc(q.ref)} · ${grid8(q)}</small></td><td class="t">${q.stay ? "유지" : q.depart === null ? "" : hm(q.depart)}</td><td class="due">${q.due === null ? "" : hm(q.due)}</td><td class="t">${q.arrive === null ? "" : q.stay && q.arrive <= p.t ? "배치됨" : (q.team !== null && !(q.rep && q.rep.arr) && etaBox(q.team, q)) || hmUp(q.arrive)}${q.eta && q.arrive > now ? "<small>직접 입력</small>" : q.est ? "<small>추정</small>" : ""}</td><td class="s ${s.kind}">${s.text}${s.sub ? `<small>${s.sub}</small>` : ""}${act3(q.rep && { ...q.rep, id: q.id, stay: q.stay }, q.k)}</td></tr>`).join("") + "</tbody></table>";
   } else {
     const row = (k, a, n, sub, due, arr, ok, done, e, rk) => `<tr data-k="${k}"><td>${esc(n)}<small>${esc(sub)}</small></td><td class="t">${a === null ? "없음" : "경찰 " + esc(a)}</td><td class="due">${hm(due)}</td><td class="t">${arr === null ? "" : hmUp(arr)}</td><td class="s ${ok ? (done ? "cop" : "wait") : "bad"}">${ok ? (done ? "차단" : "이동 중") : a === null || arr === null ? "빈틈" : done ? "차단 · 늦음" : "늦음"}${act3(e && { ...e, police: true }, rk)}</td></tr>`;
@@ -243,7 +245,7 @@ function table(p, st, oldOn) {
 }
 const hubList = () => [...hubsAt(now)].sort((a, b) => a.ok - b.ok || a.due - b.due);
 function show() { const r = $("#table tr.sel"); if (r) r.scrollIntoView({ block: "center" }); }
-$("#table").onclick = e => { if (e.target.classList.contains("eta")) return; if (tab === "place") return placeClick(e); const u = e.target.closest("[data-r]"); if (u) return report(u.dataset.r, u.dataset.w, u.dataset.p); const r = e.target.closest("[data-k]"); if (!r) return; const k = r.dataset.k; let q; if (k[0] === "c") { const c = cams[+k.slice(1)], id = `${c[0]}${c[1]}`; hidden.delete(id); map.flyTo({ center: [c[2], c[1]], zoom: 12.5, pitch: 0, duration: 1600 }); openCam(c, true); if (+r.dataset.t < now - .5) cards.get(id).past(+r.dataset.t); return; } if (/^[hesp]/.test(k)) q = k[0] === "p" ? phaseAt(now).posts.find(x => x.k === +k.slice(1)) : k[0] === "s" ? phaseAt(now).small[+k.slice(1)] : k[0] === "h" ? hubList()[+k.slice(1)] : base.early.find(x => x.k === +k.slice(1)); else { sel = +k; q = phaseAt(now).posts.find(x => x.k === sel); draw(true); } map.flyTo({ center: [q.lon, q.lat], zoom: 12.5, pitch: 50, duration: 1600 }); };
+$("#table").onclick = e => { if (e.target.classList.contains("eta")) return; if (tab === "place") return placeClick(e); const u = e.target.closest("[data-r]"); if (u) return report(u.dataset.r, u.dataset.w, u.dataset.p); const o = e.target.closest("[data-x],[data-g],[data-o]"); if (o && $(".outs")?.contains(o)) { const d = o.dataset; if (d.o) { outAll = !outAll; return draw(true); } if (d.g) return working || guardExit(+d.g); const x = outs[+d.x]; return map.flyTo({ center: [x.lon, x.lat], zoom: 12.5, pitch: 0, duration: 1600 }); } const r = e.target.closest("[data-k]"); if (!r) return; const k = r.dataset.k; let q; if (k[0] === "c") { const c = cams[+k.slice(1)], id = `${c[0]}${c[1]}`; hidden.delete(id); map.flyTo({ center: [c[2], c[1]], zoom: 12.5, pitch: 0, duration: 1600 }); openCam(c, true); if (+r.dataset.t < now - .5) cards.get(id).past(+r.dataset.t); return; } if (/^[hesp]/.test(k)) q = k[0] === "p" ? phaseAt(now).posts.find(x => x.k === +k.slice(1)) : k[0] === "s" ? phaseAt(now).small[+k.slice(1)] : k[0] === "h" ? hubList()[+k.slice(1)] : base.early.find(x => x.k === +k.slice(1)); else { sel = +k; q = phaseAt(now).posts.find(x => x.k === sel); draw(true); } map.flyTo({ center: [q.lon, q.lat], zoom: 12.5, pitch: 50, duration: 1600 }); };
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.tab; $("#copy").textContent = tab === "cctv" ? "요청 목록 복사" : "명령 복사"; document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b)); $("#table").scrollTop = 0; draw(true); });
 
 function fit(p, ms = 1500) { map.fitBounds(p.box, { padding: { top: 30, right: 30, bottom: 30, left: innerWidth > 1100 ? 200 : 30 }, pitch: 0, bearing: 0, duration: ms }); }
@@ -345,7 +347,7 @@ $("#finish").onclick = () => {
 };
 async function resume(x) {                          // 화면이나 컴퓨터가 꺼졌다 켜져도 같은 입력으로 다시 계산해 이어 간다
   const same = await rebuild(x, await fetch("/api/load/traffic").then(r => r.json()) || []); if (same === null) return false;
-  live = x; goLive(); fit(phases[phases.length - 1]); loadTraffic(false); if (same === false) say("그동안 프로그램의 계산이 바뀌어 명령이 저장 당시와 다릅니다. 현장에 내린 명령과 비교하세요.", true, 0); return true;
+  live = x; goLive(); fit(phases[phases.length - 1]); loadTraffic(false); if (same === false) say("그동안 프로그램의 계산이 바뀌어 명령이 저장 당시와 다릅니다. 현장에 내린 명령과 비교하세요.", true, 0); return same === false ? "changed" : true;
 }
 // 저장된 입력으로 모든 단계를 다시 계산한다. null: 못 함, false: 저장 당시와 명령이 다름, undefined: 비교할 기록이 없음
 const mark = p => p.posts.map(q => `${q.k}:${q.team ?? "-"}`).join();
@@ -436,7 +438,7 @@ async function applyList(list) {
 }
 async function putTeams(t, list, cmd = "place") {                    // 앞 단계를 복사해 팀 위치와 도착 시각만 바꾼 단계를 만든다
   const b = phases.indexOf(phaseAt(t)), p0 = phases[b]; if (t <= p0.t) t = p0.t + .001; busy("팀 위치 반영 중"); const r = await ask(cmd, { base: b, t, list }); busy(""); if (r.fail) { say(r.why, true, 0); return null; }
-  const share = new Map(p0.posts.map(q => [q.k, q.share])), p = { ...p0, t, posts: r.posts.map(q => ({ ...q, share: share.get(q.k) ?? q.share })), wait: p0.wait.length ? r.wait : p0.wait, small: p0.small && r.small, teams: r.teams, partial: p0.partial && { ...p0.partial, pct: r.pct }, meet: p0.meet === undefined ? undefined : r.meet, placed: r.done, filled: cmd === "fill", root: rootOf(p0), site: null };
+  const share = new Map(p0.posts.map(q => [q.k, q.share])), p = { ...p0, t, posts: r.posts.map(q => ({ ...q, share: share.get(q.k) ?? q.share })), wait: p0.wait.length ? r.wait : p0.wait, small: p0.small && r.small, teams: r.teams, partial: p0.partial && { ...p0.partial, pct: r.pct }, meet: p0.meet === undefined ? undefined : r.meet, placed: r.done, filled: cmd !== "place", guarded: cmd === "guard", root: rootOf(p0), site: null };
   phases.length = b + 1; order(p); closing(p); phases.push(p); return p;
 }
 // 새 명령이나 위치 수정 뒤에 남길 현장 보고. 옮긴 팀의 예전 보고는 지운다
@@ -468,10 +470,30 @@ function reportsAt(t) {                               // 그 시각까지 들어
   const out = {}, L = [...replay.x.log.map(l => [l[0], 1, l]), ...phases.slice(1).map(p => [p.t, 0, p])].filter(q => q[0] <= t).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   for (const [, kind, x] of L) if (!kind) renew(out, x); else if (x[1] === "undo") delete out[x[2]]; else out[x[2]] = { ...out[x[2]], [x[1]]: x[1] === "out" ? true : x[0] }; return out;
 }
-const recap = p => p.filled ? `${hm(p.t)} 뚫린 곳에 남는 팀 보내기: ${p.placed.filter(d => d.how === "sent").map(d => { const q = p.posts.find(x => x.k === d.k); return `${unitName(p.teams[d.i].id)} → ${q.town} ${q.road} (${hmUp(q.arrive)} 도착)`; }).join(", ")}. 해당 팀에 무전으로 알리세요.` : p.placed ? `${hm(p.t)} ${p.placed.every(d => d.est) ? "도착 시각 입력" : "팀 위치 수정"}: ${p.placed.map(d => unitName(p.teams[d.i].id)).slice(0, 4).join(", ")}${p.placed.length > 4 ? ` 외 ${p.placed.length - 4}팀` : ""}` : p.kind === "sight" ? `${hm(p.seen)} CCTV 포착${p.cam ? ` (${p.cam})` : ""}, ${hm(p.t)} 명령. ${movedText(p)}` : `${hm(p.t)} 포착 없이 전진`;
+const recap = p => p.filled ? `${hm(p.t)} ${p.guarded ? "나들목에 남는 팀 세우기" : "뚫린 곳에 남는 팀 보내기"}: ${p.placed.filter(d => d.how === "sent").map(d => { const q = p.posts.find(x => x.k === d.k); return `${unitName(p.teams[d.i].id)} → ${q.town} ${q.road} (${hmUp(q.arrive)} 도착)`; }).join(", ")}. 해당 팀에 무전으로 알리세요.` : p.placed ? `${hm(p.t)} ${p.placed.every(d => d.est) ? "도착 시각 입력" : "팀 위치 수정"}: ${p.placed.map(d => unitName(p.teams[d.i].id)).slice(0, 4).join(", ")}${p.placed.length > 4 ? ` 외 ${p.placed.length - 4}팀` : ""}` : p.kind === "sight" ? `${hm(p.seen)} CCTV 포착${p.cam ? ` (${p.cam})` : ""}, ${hm(p.t)} 명령. ${movedText(p)}` : `${hm(p.t)} 포착 없이 전진`;
 // ── CCTV: 지도를 키우면 점으로 보이고, 더 키우면 화면 가운데에서 가까운 곳부터 실제 영상을 띄운다
 let cams = [], camAsked = 0, camReady = null, looked = "", lookList = null;
 const rewinds = n => !window.PAGES && n.slice(0, 8).includes("국도");                       // 국도 카메라는 지난 15분을 남겨 두고, 고속도로 카메라는 실시간만 된다
+// 고속도로에서 포착했을 때: 앞쪽 나들목마다 언제 빠질 수 있는지, 어느 카메라를 보고 어디를 막을지
+let outs = [], outKey = "", outAll = false;
+async function askExits() {
+  if (!phases.length || working || !cams.length) return; const p0 = phaseAt(now), b = phases.indexOf(p0), key = `${b}|${p0.t}|${Math.floor(now / 3)}`; if (key === outKey) return; outKey = key; await camReady;
+  const out = live ? fixes(p0, now).out : [], x = await ask("exits", { base: b, t: now, out }); if (key !== outKey) return; const had = outs.length; outs = x.fail ? [] : x.list; if (had || outs.length) draw(true);
+}
+const camBtn = q => cams[q.i] ? `<button data-k="c${q.i}" data-t="${q.from}">${hm(q.from)}~${hm(q.to)} ${esc(cams[q.i][0].replace(/^\[[^\]]*\]\s*/, ""))}</button>` : "";
+// 고속도로마다 다음에 지나야 하는 카메라. 모두 안 보여야 나들목으로 빠졌다고 의심할 수 있다 (분기점에서 갈아탔을 수 있으므로)
+function exitHint() {
+  const by = new Map(); for (const x of outs) if (x.next && (x.top || !by.size) && x.next.to > now - 3 && cams[x.next.i] && !by.has(x.high)) by.set(x.high, x.next); if (!by.size) return "";
+  const L = [...by].slice(0, 3); return `<div class="top"><h2>고속도로 이탈 확인</h2><p class="note">아래 카메라${L.length > 1 ? " 어디에도" : "에"} 제시간에 안 보이면 그 앞 나들목에서 빠졌을 수 있습니다. 볼 국도 카메라는 CCTV 확인 탭에 있습니다.</p>` + L.map(([n, q]) => `<div data-k="c${q.i}" data-t="${q.from}"><b>·</b><span>${esc(cams[q.i][0])}</span><i>${hm(q.from)}~${hm(q.to)}</i></div>`).join("") + "</div>";
+}
+function exitTable() {
+  if (!outs.length) return ""; const L = outs.filter(x => (outAll || x.top) && x.to > now - 20), more = outs.filter(x => !x.top).length, p = phaseAt(now);
+  return `<div class="spot outs"><h3>고속도로에서 빠졌다면</h3><p>"계속 달리면" 카메라 어디에도 제시간에 안 보이면 나들목으로 빠진 것을 의심하고, 국도 카메라를 확인하세요. 고속도로 카메라는 실시간만 볼 수 있습니다.</p>` + L.map(x => { const i = outs.indexOf(x); return `<div><b data-x="${i}">${hm(x.from)}~${hm(x.to)}</b><small>${esc(x.town)} ${esc(x.road)}${x.high ? ` · ${esc(x.high)}` : ""} · ${grid8(x)}</small>${x.held !== null ? `<i>${unitName(p.teams[x.held].id)} 근처 차단</i>` : x.team !== null && !replay ? `<button class="main" data-g="${i}">${unitName(p.teams[x.team].id)} 보내기 (${hmUp(x.arrive)} 도착)</button>` : "<i>먼저 닿는 남는 팀 없음</i>"}<p>${x.next ? `계속 달리면 ${camBtn(x.next)}` : ""}${x.cams.length ? ` 빠졌으면 ${x.cams.slice(0, 4).map(camBtn).join("")}` : " 나온 길 15분 안에 국도 카메라가 없습니다."}</p></div>`; }).join("") + (more ? `<button data-o="1">${outAll ? "가까운 곳만 보기" : `다른 나들목 ${more}곳 더 보기`}</button>` : "") + `</div>`;
+}
+async function guardExit(i) {
+  const x = outs[i], t = live ? clock() : now, list = [{ i: x.team, k: x.k }], p = await putTeams(t, list, "guard"); if (!p) return;
+  if (live) { renew(live.reports, p); live.events.push({ cmd: "guard", t: p.t, list, mark: mark(p) }); tracks.push(null); goLive(); await save("session", live); } else { now = p.t; draw(true); } say(recap(p), false, 15000);
+}
 async function lookup() { if (!phases.length || working) return; const b = phases.indexOf(rootOf(phaseAt(now))), key = `${b}|${phases[b].t}|${Math.floor(now / 5)}`; if (key === looked) return; looked = key; await loadCams(false); if (!cams.length) { const first = lookList === null; lookList = []; setTimeout(() => { looked = ""; if (tab === "cctv") draw(true); }, 15000); if (first) draw(true); return; } await camReady; const x = await ask("look", { base: b, t: now }); if (x.fail) return; lookList = Object.assign(x.list, { of: phases[b].t }); draw(true); }
 // ── 자동 추적: 지나갔을 법한 카메라의 영상을 서버가 훑어 닮은 차를 고른다. 사람이 "이 차 맞음"을 누르면 포위망을 고치고 다음 카메라로 이어 간다
 const HUE = { white: ["흰색", "#f4f4f4"], silver: ["은색·회색", "#9aa1a9"], black: ["검정", "#1d1f22"], red: ["빨강", "#d92f2f"], blue: ["파랑", "#2f62d9"], yellow: ["노랑·주황", "#eaa21f"], green: ["초록", "#2f8f4a"] };
@@ -549,7 +571,7 @@ $("#view").addEventListener("click", e => { const b = e.target.closest("[data-z]
   if (k === "close") closeZoom(); else if (k === "photo") photoFile.click(); else if (k === "play") { z.on = !z.on; b.textContent = z.on ? "멈춤" : "재생"; } else if (k === "rate") { z.rate = z.rate === 4 ? 2 : z.rate === 2 ? 8 : 4; b.textContent = z.rate === 4 ? "느리게" : z.rate === 2 ? "빠르게" : "보통"; }
   else if (k === "1" || k === "-1") { z.on = false; $("#view [data-z=play]").textContent = "재생"; z.i = (z.i + +k + n) % n; paintZoom(); } else if (k === "yes") takeHit(z.x); else if (k === "no") nextHit(z.x, true); else if (k === "skip") nextHit(z.x); else if (k === "cam") { const c = cams.find(q => q[0] === z.x.n), t = (z.x.t - live.found / 1000) / 60 - .1; closeZoom(); if (c) { map.jumpTo({ center: [c[2], c[1]], zoom: 13 }); openCam(c, true); cards.get(`${c[0]}${c[1]}`).past(t); } } });
 $("#view").addEventListener("input", e => { if (!zoom) return; if (e.target.type === "range") { zoom.on = false; $("#view [data-z=play]").textContent = "재생"; zoom.i = +e.target.value; paintZoom(); } });
-function camTable() { return trackHtml() + camList(); }
+function camTable() { return trackHtml() + exitTable() + camList(); }
 function camList() {
   lookup(); if (!lookList) return `<p class="note">확인할 CCTV를 고르는 중입니다.</p>`; if (!lookList.length) return `<p class="note">유력 경로 가까이에 확인할 CCTV가 없거나 목록을 받지 못했습니다.</p>`;
   const row = x => { const c = cams[x.i], past = x.from <= now, can = rewinds(c[0]) && x.to > now - 15, what = !past ? ["wait", "실시간으로 감시"] : x.to > now ? ["cop", can && x.from < now - 1 ? "되감기와 실시간" : "실시간"] : can ? ["cop", "되감기 가능"] : ["bad", "관제센터에 요청"]; return `<tr data-k="c${x.i}" data-t="${x.from}"><td class="due">${hm(x.from)}~${hm(x.to)}</td><td>${esc(c[0])}<small>${grid8({ lat: c[1], lon: c[2] })}</small></td><td class="t">${x.ahead ? "직진" : Math.round(x.p) + "%"}</td><td class="s ${what[0]}">${what[1]}</td></tr>`; };
@@ -687,6 +709,6 @@ function foreTable() {
 (async () => {
   busy("도로망을 읽는 중"); const load = n => fetch("/api/load/" + n).then(r => r.json()).catch(() => null); revision = await fetch("/api/rev").then(q => q.json()).catch(() => "0"); const [r, ros, x] = await Promise.all([ask("init"), load("roster"), load("session"), mapReady]); if (r.fail) return busy(r.why); addLayers(r.roads);
   if (ros) { $("#units").value = ros.units; $("#police").value = ros.police; $("#nomap").checked = ros.nomap; if (ros.move) $("#move").value = ros.move; if (ros.nomap) netMap(false); } setInterval(() => loadTraffic(false), 20000); liveUI();
-  if (x) { if (await resume(x)) say("진행 중이던 훈련을 이어서 표시합니다.", false, 8000); return; }
+  if (x) { if (await resume(x) === true) say("진행 중이던 훈련을 이어서 표시합니다.", false, 8000); return; }
   busy(""); await loadTraffic(false); $("#clock b").textContent = hhmm(new Date()); openSetup();
 })();
