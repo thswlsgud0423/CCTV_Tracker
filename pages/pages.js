@@ -30,7 +30,9 @@ window.PAGES = true;
     if (a === "rev") return reply(String(await get("rev") || 0));
     if (a === "load") return reply(await get(b) ?? null);
     if (a === "save") { if (b === "session") { const v = String(await get("rev") || 0); if ((o.headers || {})["X-Rev"] !== v) return reply({}, 409); await put("rev", String(Date.now())); } await put(b, JSON.parse(o.body)); return reply({ rev: String(await get("rev") || 0) }); }
-    if (a === "archive") { const s = await get("session"); if (s) await put("done-" + Date.now(), s); await del("session"); await del("traffic"); await del("rev"); return reply({}); }
+    if (a === "archive") { const s = await get("session"); if (s) { const n = Date.now(); await put("done-" + n, s); await put("roads-" + n, await get("traffic") ?? null); } await del("session"); await del("traffic"); await del("rev"); return reply({}); }
+    if (a === "records") { const L = []; for (const k of await kv("readonly", s => s.getAllKeys())) if (String(k).startsWith("done-")) { const x = await get(k); L.push({ id: k.slice(5), found: x.found, done: +k.slice(5), seen: x.events.filter(e => e.cmd === "sight").length, placed: x.events.filter(e => e.cmd === "place").length, reports: x.log.length }); } return reply(L.sort((p, q) => q.done - p.done)); }
+    if (a === "record") return reply(await get((path.endsWith("/session") ? "done-" : "roads-") + b) ?? null);
     if (a === "cctv") return reply(await cctv(path.endsWith("?fresh")));
     if (a === "track") return reply({ fail: "자동 추적은 PC에서 실행할 때만 됩니다." });
     return reply({}, 404);

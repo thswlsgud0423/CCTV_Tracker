@@ -3,7 +3,7 @@
 사용법: python server.py [--no-open]              이 컴퓨터에서만 열린다 (127.0.0.1)
        python server.py --phone [주소]           이 컴퓨터의 주소로 휴대폰 접속도 받는다(HTTPS). 처음 뜨는 접속 코드가 든 링크로만 들어올 수 있다
 추적 위치가 드러나지 않도록 교통 자료는 항상 지역 전체를 요청하고, 키는 화면이나 기록에 남기지 않는다."""
-import gzip, hashlib, hmac, json, os, secrets, shutil, socket, ssl, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser
+import gzip, hashlib, hmac, json, os, re, secrets, shutil, socket, ssl, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -135,11 +135,28 @@ def saved(name):
 def archive():
     """끝났거나 새로 시작한 훈련의 기록을 지우지 않고 '훈련기록' 폴더로 옮긴다."""
     if os.path.exists(saved("session")):
-        folder = os.path.join(HERE, "훈련기록", time.strftime("%Y%m%d-%H%M%S"))
+        folder = os.path.join(RECORDS, time.strftime("%Y%m%d-%H%M%S"))
         os.makedirs(folder)
         for n in ("session", "traffic"):
             if os.path.exists(saved(n)):
                 os.replace(saved(n), os.path.join(folder, n + ".json"))
+
+
+RECORDS = os.path.join(HERE, "훈련기록")
+
+
+def records():
+    """지난 훈련 목록. 새것부터"""
+    out = []
+    for d in sorted(os.listdir(RECORDS) if os.path.isdir(RECORDS) else [], reverse=True):
+        try:
+            done = time.mktime(time.strptime(d, "%Y%m%d-%H%M%S")) * 1000
+            with open(os.path.join(RECORDS, d, "session.json"), encoding="utf-8") as f:
+                x = json.load(f)
+            out.append(dict(id=d, found=x["found"], done=done, seen=sum(e["cmd"] == "sight" for e in x["events"]), placed=sum(e["cmd"] == "place" for e in x["events"]), reports=len(x["log"])))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return out
 
 
 CAMS = dict(at=0.0, list=[])
@@ -396,6 +413,15 @@ class Handler(SimpleHTTPRequestHandler):
             body = b"null"
             if os.path.exists(saved(path[10:])):
                 with open(saved(path[10:]), "rb") as f:
+                    body = f.read()
+            return self.send_json(body)
+        if path == "/api/records":
+            return self.send_json(json.dumps(records()).encode())
+        old = re.fullmatch(r"/api/record/(\d{8}-\d{6})/(session|traffic)", path)
+        if old:
+            p, body = os.path.join(RECORDS, old[1], old[2] + ".json"), b"null"
+            if os.path.exists(p):
+                with open(p, "rb") as f:
                     body = f.read()
             return self.send_json(body)
         if path == "/api/traffic":

@@ -17,13 +17,14 @@ const unitName = id => { const i = id.lastIndexOf("-"), a = id.slice(0, i); retu
 
 // ── 실제 사용: 시계는 실제 시각을 따르고, 차단은 현장 보고가 들어와야 인정한다
 let working = false, live = null, follow = true, tracks = [];   // live: {id, found, start, events, reports}. 이 컴퓨터의 data/saved 에 저장한다
-const clock = () => (Date.now() - live.found) / 60000;
+let replay = null;                                   // 지난 훈련 다시 보기: {end, x}. 아무것도 저장하지 않는다
+const clock = () => replay ? replay.end : (Date.now() - live.found) / 60000;
 // 저장: 차례로 하나씩. 다른 기기(휴대폰 등)가 먼저 바꿨으면 덮어쓰지 않고 새로 읽게 한다
 let revision = "0", saving = Promise.resolve();
 const KEPT = window.PAGES ? "기록은 이 기기의 브라우저에만 남습니다." : "기록은 훈련기록 폴더에 남습니다.";
 const STALE = "다른 기기에서 상황이 바뀌어 저장하지 않았습니다. 새로고침한 뒤 다시 하세요.";
-function save(name, x) { const body = JSON.stringify(x); return saving = saving.then(async () => { const r = await fetch("/api/save/" + name, { method: "POST", body, headers: { "X-Rev": revision } }); if (r.status === 409) return say(STALE, true, 0); if (!r.ok) throw 0; if (name === "session") revision = (await r.json()).rev; }).catch(() => say("저장하지 못했습니다. 서버 창이 켜져 있는지 확인하세요.", true, 0)); }
-setInterval(() => { saving = saving.then(async () => { const r = await fetch("/api/rev").then(q => q.json()).catch(() => null); if (r === null || r === revision || working || sim) return; if (!live && r === "0") { revision = r; return; } if (track.on || !$("#ask").hidden || !$("#setup").hidden) say("다른 기기에서 상황이 바뀌었습니다. 하던 일을 마치고 새로고침하세요.", true, 0); else location.reload(); }); }, 10000);
+function save(name, x) { if (replay) return saving; const body = JSON.stringify(x); return saving = saving.then(async () => { const r = await fetch("/api/save/" + name, { method: "POST", body, headers: { "X-Rev": revision } }); if (r.status === 409) return say(STALE, true, 0); if (!r.ok) throw 0; if (name === "session") revision = (await r.json()).rev; }).catch(() => say("저장하지 못했습니다. 서버 창이 켜져 있는지 확인하세요.", true, 0)); }
+setInterval(() => { saving = saving.then(async () => { const r = await fetch("/api/rev").then(q => q.json()).catch(() => null); if (r === null || r === revision || working || sim || replay) return; if (!live && r === "0") { revision = r; return; } if (track.on || edits.size || !$("#ask").hidden || !$("#setup").hidden) say("다른 기기에서 상황이 바뀌었습니다. 하던 일을 마치고 새로고침하세요.", true, 0); else location.reload(); }); }, 10000);
 async function copyText(t) { try { await navigator.clipboard.writeText(t); } catch { const a = Object.assign(document.createElement("textarea"), { value: t }); document.body.append(a); a.select(); const ok = document.execCommand("copy"); a.remove(); if (!ok) throw 0; } }
 const rkey = (who, k) => `${who}|${k}`, smallKey = s => `s${s.lat.toFixed(5)},${s.lon.toFixed(5)}`, NOREP = 5;
 // 보고에 맞춘 도착 시각. 도착 보고가 없으면 예정 시각이 지나도 아직 오지 않은 것으로 본다
@@ -57,13 +58,13 @@ function fixes(p, t) {
   return x;
 }
 const act3 = (e, k) => { if (!live || !e || !follow) return ""; const b = (c, n) => `<button data-r="${c}" data-w="${esc(e.id)}" data-p="${esc(k)}">${n}</button>`; return `<div class="rep">${e.arr || e.out ? b("undo", "보고 취소") : (e.dep || e.stay || e.police ? "" : b("dep", "출발")) + b("arr", "차단 완료") + b("out", "불가")}</div>`; };
-function report(c, w, k) { const key = rkey(w, k), t = Math.round(clock() * 100) / 100; if (c === "undo") delete live.reports[key]; else live.reports[key] = { ...live.reports[key], [c]: c === "out" ? true : t }; live.log.push([t, c, key]); save("session", live); draw(true); }
+function report(c, w, k) { if (replay) return; const key = rkey(w, k), t = Math.round(clock() * 100) / 100; if (c === "undo") delete live.reports[key]; else live.reports[key] = { ...live.reports[key], [c]: c === "out" ? true : t }; live.log.push([t, c, key]); save("session", live); draw(true); }
 const phaseAt = t => { let r = phases[0]; for (const p of phases) if (p.t <= t) r = p; return r; };
 
 // 길목 상태. kind: bad(실패) army(군이 막음) cop(경찰이 막음) wait(진행 중)
 function status(p, t) {
   const cop = p.cop && p.cop.arrive <= t, late = p.due !== null && p.arrive !== null && p.arrive > p.due + .01, m = late ? Math.ceil(p.arrive - p.due) : 0;
-  if (p.team === null && p.extra) return { kind: cop ? "cop" : "wait", text: !p.cop ? "경찰 없음" : cop ? "경찰 차단" : "경찰 이동 중", held: cop, sub: "안쪽 추가 차단" };
+  if (p.team === null && p.extra) return { kind: cop ? "cop" : "wait", text: !p.cop ? "팀 없음" : cop ? "경찰 차단" : "경찰 이동 중", held: cop, sub: "안쪽 추가 차단" };
   if (p.team === null) return p.cop ? { kind: "bad", text: cop ? "군 없음 · 경찰만" : "군 없음", held: cop, sub: cop ? "" : `경찰 ${hmUp(p.cop.arrive)} 선점` } : { kind: "bad", text: "빈틈", held: false, open: true };
   if (p.arrive <= t) return { kind: late ? "bad" : "army", text: late ? `차단 · ${m}분 늦음` : "차단", held: true, army: true };
   const open = p.arrive > (p.enemy ?? 1e9) && !p.cop;
@@ -74,6 +75,8 @@ function status(p, t) {
   if (cop) return { kind: "cop", text: "경찰 선점", held: true, sub: "군 " + going };
   return { kind: "wait", text: going, held: false, open };
 }
+// 팀 위치만 고친 단계: 구역은 앞 단계 것을 그대로 쓰고 도착에 따라 바뀌는 것만 다시 본다
+const rootOf = p => p.root || p, before = p => phases[phases.indexOf(rootOf(p)) - 1] || null;
 const isOpen = p => !p.extra && (Math.min(p.arrive ?? Infinity, p.cop ? p.cop.arrive : Infinity) > (p.enemy ?? Infinity) || (p.team === null && !p.cop));
 
 // ── 지도
@@ -107,7 +110,7 @@ function addLayers(roads) {
   icon("p-bad", x => { x.fillStyle = "#c21f1f"; x.strokeStyle = "#fff"; x.lineWidth = 1.8; x.fillRect(5, 5, 16, 16); x.strokeRect(5, 5, 16, 16); x.beginPath(); x.moveTo(9, 9); x.lineTo(17, 17); x.moveTo(17, 9); x.lineTo(9, 17); x.stroke(); });
   icon("h-ok", x => { x.fillStyle = C.cop; x.beginPath(); x.arc(9, 9, 4.5, 0, 7); x.fill(); }, 18); icon("h-wait", x => { x.strokeStyle = C.text; x.lineWidth = 1.6; x.beginPath(); x.arc(9, 9, 4, 0, 7); x.stroke(); }, 18); icon("h-bad", x => { x.fillStyle = "#c21f1f"; x.strokeStyle = "#fff"; x.lineWidth = 1.4; x.beginPath(); x.arc(9, 9, 5.5, 0, 7); x.fill(); x.stroke(); }, 18);
   map.setTerrain({ source: "dem", exaggeration: 1.3 });
-  for (const s of ["jam", "slow", "likely", "likelyno", "small", "smallpt", "guess", "trail", "fugitive", "mask", "reach", "ranges", "ring", "paths", "posts", "teams", "hubs", "bases", "foe", "cams"]) map.addSource(s, { type: "geojson", data: FC([]) });
+  for (const s of ["jam", "slow", "likely", "likelyno", "small", "smallpt", "guess", "trail", "fugitive", "mask", "reach", "ranges", "ring", "paths", "posts", "teams", "hubs", "bases", "foe", "cams", "pins"]) map.addSource(s, { type: "geojson", data: FC([]) });
   map.addSource("own", { type: "geojson", data: F(roads) });
   const L = (id, source, type, paint, layout = {}, more = {}) => map.addLayer({ id, source, type, paint, layout, ...more }), txt = { "text-font": ["Noto Sans Regular"], "text-size": 12 }, halo = { "text-color": C.text, "text-halo-color": "#0b0e12", "text-halo-width": 1.4 };
   L("ownroads", "own", "line", { "line-color": "#aab4c2", "line-opacity": .45, "line-width": .8 }, { visibility: "none" });
@@ -140,8 +143,9 @@ function addLayers(roads) {
   L("fugitive", "fugitive", "circle", { "circle-color": "#ff2d2d", "circle-radius": 8, "circle-stroke-color": "#fff", "circle-stroke-width": 2.5 });
   L("fugname", "fugitive", "symbol", halo, { ...txt, "text-field": ["get", "n"], "text-size": 13, "text-offset": [0, 1.1], "text-anchor": "top", "text-allow-overlap": true });
   L("foe", "foe", "symbol", { ...halo }, { ...txt, "icon-image": "foe", "icon-allow-overlap": true, "text-allow-overlap": true, "text-field": ["get", "n"], "text-size": 13, "text-offset": [0, 1.4], "text-anchor": "top" });
+  L("pins", "pins", "symbol", { ...halo, "text-color": ["case", ["get", "e"], C.run, C.text] }, { ...txt, "icon-image": "team", "icon-size": ["case", ["get", "e"], 1.35, 1.05], "icon-allow-overlap": true, "icon-ignore-placement": true, "text-field": ["get", "n"], "text-size": 12, "text-offset": [0, 1], "text-anchor": "top", "text-optional": true }); dragPins();
   map.on("click", "posts", e => { if (!picking) { sel = +e.features[0].properties.k; draw(true); show(); } });
-  for (const l of ["posts", "hubs", "cams"]) { map.on("mouseenter", l, () => { if (!picking) map.getCanvas().style.cursor = "pointer"; }); map.on("mouseleave", l, () => { if (!picking) map.getCanvas().style.cursor = ""; }); }
+  for (const l of ["posts", "hubs", "cams", "pins"]) { map.on("mouseenter", l, () => { if (!picking) map.getCanvas().style.cursor = "pointer"; }); map.on("mouseleave", l, () => { if (!picking) map.getCanvas().style.cursor = ""; }); }
   map.on("click", "hubs", e => { if (picking) return; const p = e.features[0].properties; new maplibregl.Popup({ closeButton: false }).setLngLat(e.lngLat).setHTML(`<b>${esc(p.n)}</b><br>${esc(p.d)}`).addTo(map); });
 }
 
@@ -153,10 +157,13 @@ function contour(values, level) {                    // values 가 level 이상�
 const outline = g => ({ type: "MultiLineString", coordinates: g.coordinates.flat() });
 const big = g => ({ type: "MultiLineString", coordinates: g.coordinates.map(p => p[0]).filter(r => r.length > 30).sort((a, b) => b.length - a.length).slice(0, 1) });   // 자잘한 조각을 뺀 바깥 테두리
 function prepare(p) {
-  p.neg = Float32Array.from(p.grid, x => -x); p.ring = contour(p.area, 0); p.box = new maplibregl.LngLatBounds(); p.ring.coordinates.forEach(q => q[0].length > 24 && q[0].forEach(x => p.box.extend(x))); p.leaky = !!p.prior || !!p.partial || p.posts.some(isOpen) || (p.small || []).some(s => !s.ok);
+  p.neg = Float32Array.from(p.grid, x => -x); p.ring = contour(p.area, 0); p.box = new maplibregl.LngLatBounds(); p.ring.coordinates.forEach(q => q[0].length > 24 && q[0].forEach(x => p.box.extend(x)));
   p.mask = { type: "Polygon", coordinates: [[[120, 30], [135, 30], [135, 41], [120, 41], [120, 30]], ...p.ring.coordinates.filter(q => q[0].length > 24).map(q => q[0].slice().reverse())] };
   // 못 막은 길목이 없으면 도주자는 테두리 안에만 있을 수 있다
-  p.clip = p.neg.map((x, i) => p.area[i] >= 0 ? x : -999); p.inNeg = p.leaky ? p.neg : p.clip;
+  p.clip = p.neg.map((x, i) => p.area[i] >= 0 ? x : -999); closing(p);
+}
+function closing(p) {
+  p.leaky = !!p.prior || !!p.partial || p.posts.some(isOpen) || (p.small || []).some(s => !s.ok); p.inNeg = p.leaky ? p.neg : p.clip;
   p.closeAt = p.leaky ? Infinity : Math.max(...p.posts.filter(q => !q.extra).map(q => Math.min(q.arrive ?? Infinity, q.cop ? q.cop.arrive : Infinity)), ...(p.small || []).map(s => s.arrive ?? Infinity));
 }
 function teamPos(team, t, until) {                   // t 시각의 위치. 아직 나오지 않은 명령(until 이후)은 무시한다
@@ -166,17 +173,19 @@ function teamPos(team, t, until) {                   // t 시각의 위치. 아�
   const f = (t - a[lo]) / Math.max(1e-9, a[hi] - a[lo]), p = g.xy[lo], q = g.xy[hi], xy = [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]; return { xy, moving: true, rest: [xy, ...g.xy.slice(hi)] };
 }
 
+// 팀의 지금 위치. 출발·도착 보고가 늦으면 그만큼 늦춰 본다
+function whereNow(p, p0, i, t) { const post = live && p.posts.find(q => q.team === i), plan = post && p0.posts.find(q => q.k === post.k); return { post, w: teamPos(p.teams[i], post ? t - (post.arrive - plan.arrive) : t, p.t) }; }
 let tableKey = "", mapKey = "";
 function draw(force) {
-  if (!phases.length) return; const p0 = phaseAt(now), t = now, p = view(p0, t), idx = phases.indexOf(p0), hubs = hubsAt(t), set = (s, d) => map.getSource(s).setData(d);
+  if (!phases.length) return; if (replay && live) live.reports = reportsAt(now); const p0 = phaseAt(now), t = now, p = view(p0, t), idx = phases.indexOf(p0), hubs = hubsAt(t), set = (s, d) => map.getSource(s).setData(d);
   $("#clock b").textContent = hm(t); $("#clock span").textContent = `발견 ${t < 1 ? "시각" : `후 ${Math.floor(t)}분`}`; $("#time").value = t;
   document.querySelectorAll("#marks span").forEach(s => s.classList.toggle("on", +s.dataset.t <= t + .05));
-  const prev = idx > 0 ? view(phases[idx - 1], t) : null, both = prev && p.releaseAt > t;     // 기존 길목을 아직 풀지 않은 동안
+  const was = before(p0), prev = was ? view(was, t) : null, both = prev && p.releaseAt > t;     // 기존 길목을 아직 풀지 않은 동안
   // 포착 없이 전진할 때는 사이 구역 수색이 끝나야 도주자 범위가 줄어든다
   const zone = both && p.kind === "advance" ? prev : p; set("reach", preview ? preview.reach : F(contour(zone.inNeg, -Math.max(t, zone.t + .5)), { n: zone.kind === "sight" ? `포착 뒤 ${Math.max(1, Math.round(t - zone.seen))}분 동안 갈 수 있는 곳` : "" }));
   const teams = [], paths = [];
-  p.teams.forEach((x, i) => { const post = live && p.posts.find(q => q.team === i), plan = post && p0.posts.find(q => q.k === post.k), w = teamPos(x, post ? t - (post.arrive - plan.arrive) : t, p.t); if (!w) return; if (w.moving && !(live && post && post.rep && !post.stay && !post.rep.dep)) { teams.push(PT(...w.xy)); const q = p.posts.find(q => q.team === i); paths.push(F({ type: "LineString", coordinates: w.rest }, { c: q && status(q, t).kind === "bad" ? C.bad : "#8abbff", sel: !!q && q.k === sel })); } });
-  set("teams", FC(teams)); set("paths", FC(paths));
+  p.teams.forEach((x, i) => { const { w, post } = whereNow(p, p0, i, t); if (!w) return; if (!w.moving && !p.posts.some(q => q.team === i) && !(p.small || []).some(q => q.team === i) && !p.wait.some(q => q.team === i)) teams.push(PT(...w.xy)); if (w.moving && !(live && post && post.rep && !post.stay && !post.rep.dep)) { teams.push(PT(...w.xy)); const q = p.posts.find(q => q.team === i); paths.push(F({ type: "LineString", coordinates: w.rest }, { c: q && status(q, t).kind === "bad" ? C.bad : "#8abbff", sel: !!q && q.k === sel })); } });
+  set("teams", FC(tab === "place" ? [] : teams)); set("paths", FC(paths)); pins(p, p0, t);
   drawSim(); forecast(p, p0);
   const st = p.posts.map(q => [q, status(q, t)]), shut = p.closeAt <= t, oldOn = p.releaseAt > t ? p.wait : [], key = [idx, live && Math.floor(t), follow, sel, tab, oldOn.length, shut, t < 60, ...st.map(([, s]) => s.text + (s.sub || "")), (p.small || []).filter(s => s.ok && s.arrive <= t).length, ...hubs.map(h => h.arrive <= t)].join();
   if (key !== mapKey || force) { mapKey = key;
@@ -210,13 +219,14 @@ function verdict(p, st, shut) {
   sub += p.small ? (smNo ? "" : ` 좁은 길 ${sm.length}곳 포함.`) : p.kind === "start" ? "" : p.km <= 15 ? " 이 구역은 골목길 자료가 없어 좁은 길을 확인하지 못했습니다." : ""; if (!p.small && !p.partial && !(p.km <= 15)) sub += " 큰길 기준이며, 좁은 길은 위치가 반경 15km 안으로 좁혀지면 막습니다.";
   if (p.moved !== undefined) sub = `${p.half ? "진행 방향 쪽은 그대로 두고 반대쪽을 좁힙니다. " : ""}${movedText(p)} ` + sub;
   if (p.wait.length && p.releaseAt > now) sub += p.releaseAt === Infinity ? ` 기존 길목 ${p.wait.length}곳은 새 길목이 모두 차단 보고될 때까지 풀지 마세요.` : ` 기존 길목 ${p.wait.length}곳은 ${hmUp(p.releaseAt)}까지 유지합니다.`;
-  if (p.kind === "sight") sub = `${p.heading ? `${p.heading}쪽으로 이동 중. ` : "진행 방향 모름. "}${p.meet ? `앞길에서 가장 먼저 만날 곳은 ${p.meet.town} ${p.meet.road} (${Math.round(p.meet.pct)}%), 도주자가 빠르면 ${hm(p.meet.t)}에 닿습니다. ` : ""}` + sub;
+  if (p.kind === "sight") sub = `${p.heading ? `${p.heading}쪽으로 이동 중. ` : "진행 방향 모름. "}${p.meet && !p.posts.some(q => q.k === p.meet.k && isOpen(q)) ? `앞길에서 가장 먼저 만날 곳은 ${p.meet.town} ${p.meet.road} (${Math.round(p.meet.pct)}%), 도주자가 빠르면 ${hm(p.meet.t)}에 닿습니다. ` : ""}` + sub;
   const mute = live ? st.filter(([q]) => q.rep && (q.rep.mute || q.rep.nodep)).length : 0; if (mute) sub = `군 ${mute}팀의 출발·도착 보고가 없어 막지 못한 것으로 계산합니다. 무전으로 확인하세요. ` + sub;
   $("#verdict").innerHTML = `<div class="nums">${p.partial ? n(p.need, "막을 길목") + n(pct + "%", "유력 경로 차단", bad) : n(p.need, "큰길 필요 팀")}${n(p.teams.length, "가용 팀", p.teams.length < p.need)}${n(late, "늦는 팀", late)}${p.partial ? "" : n(none, "군 빈틈", none)}${p.small ? n(smNo ? `${smNo}/${sm.length}` : sm.length, smNo ? "못 막는 좁은 길" : "좁은 길", smNo) : ""}</div><p class="${bad ? "bad" : ""}">${line}</p><small>${sub}</small>`;
 }
 function table(p, st, oldOn) {
   const top = $("#table").scrollTop; let h = "";
-  if (tab === "cctv") h = camTable();
+  if (tab === "place") { if (document.activeElement && document.activeElement.id === "paste") return; h = placeTable(p, phaseAt(now)); }
+  else if (tab === "cctv") h = camTable();
   else if (tab === "small") {
     const L = p.small; h = !L ? `<p class="note">${!(p.km <= 15) ? "지금은 큰길만 막습니다. CCTV 포착으로 위치가 반경 15km 안으로 좁혀지면 그 구역의 골목길과 농로를 여기에 표시합니다." : "이 구역은 골목길 자료가 없습니다."}</p>` : `<p class="note">큰길 포위망을 비켜 갈 수 있는 길입니다. 경찰이 먼저 맡고, 경찰이 늦는 곳은 남는 군 팀이 갑니다.</p><table><thead><tr><th>막을 곳</th><th>팀</th><th>시한</th><th>도착</th><th>상태</th></tr></thead><tbody>` + L.map((s, i) => `<tr data-k="s${i}"><td>${esc(s.town)} ${s.road}${s.ways > 1 ? ` ${s.ways}갈래` : ""}<small>${grid8(s)}</small></td><td class="t">${s.team !== undefined ? unitName(p.teams[s.team].id) : s.who ? esc(s.who) : "없음"}</td><td class="due">${hm(s.due)}</td><td class="t">${s.arrive == null ? "" : hmUp(s.arrive)}</td><td class="s ${s.ok ? (s.arrive <= now ? "cop" : "wait") : "bad"}">${s.ok ? (s.arrive <= now ? "차단" : "이동 중") : s.arrive == null ? "빈틈" : s.arrive <= now ? "차단 · 늦음" : "늦음"}${act3(s.rep && { ...s.rep, police: true }, smallKey(s))}</td></tr>`).join("") + "</tbody></table>";
   } else if (tab === "army") {
@@ -233,12 +243,12 @@ function table(p, st, oldOn) {
 }
 const hubList = () => [...hubsAt(now)].sort((a, b) => a.ok - b.ok || a.due - b.due);
 function show() { const r = $("#table tr.sel"); if (r) r.scrollIntoView({ block: "center" }); }
-$("#table").onclick = e => { const u = e.target.closest("[data-r]"); if (u) return report(u.dataset.r, u.dataset.w, u.dataset.p); const r = e.target.closest("[data-k]"); if (!r) return; const k = r.dataset.k; let q; if (k[0] === "c") { const c = cams[+k.slice(1)], id = `${c[0]}${c[1]}`; hidden.delete(id); map.flyTo({ center: [c[2], c[1]], zoom: 12.5, pitch: 0, duration: 1600 }); openCam(c, true); if (+r.dataset.t < now - .5) cards.get(id).past(+r.dataset.t); return; } if (/^[hesp]/.test(k)) q = k[0] === "p" ? phaseAt(now).posts.find(x => x.k === +k.slice(1)) : k[0] === "s" ? phaseAt(now).small[+k.slice(1)] : k[0] === "h" ? hubList()[+k.slice(1)] : base.early.find(x => x.k === +k.slice(1)); else { sel = +k; q = phaseAt(now).posts.find(x => x.k === sel); draw(true); } map.flyTo({ center: [q.lon, q.lat], zoom: 12.5, pitch: 50, duration: 1600 }); };
+$("#table").onclick = e => { if (tab === "place") return placeClick(e); const u = e.target.closest("[data-r]"); if (u) return report(u.dataset.r, u.dataset.w, u.dataset.p); const r = e.target.closest("[data-k]"); if (!r) return; const k = r.dataset.k; let q; if (k[0] === "c") { const c = cams[+k.slice(1)], id = `${c[0]}${c[1]}`; hidden.delete(id); map.flyTo({ center: [c[2], c[1]], zoom: 12.5, pitch: 0, duration: 1600 }); openCam(c, true); if (+r.dataset.t < now - .5) cards.get(id).past(+r.dataset.t); return; } if (/^[hesp]/.test(k)) q = k[0] === "p" ? phaseAt(now).posts.find(x => x.k === +k.slice(1)) : k[0] === "s" ? phaseAt(now).small[+k.slice(1)] : k[0] === "h" ? hubList()[+k.slice(1)] : base.early.find(x => x.k === +k.slice(1)); else { sel = +k; q = phaseAt(now).posts.find(x => x.k === sel); draw(true); } map.flyTo({ center: [q.lon, q.lat], zoom: 12.5, pitch: 50, duration: 1600 }); };
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.tab; $("#copy").textContent = tab === "cctv" ? "요청 목록 복사" : "명령 복사"; document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b)); $("#table").scrollTop = 0; draw(true); });
 
 function fit(p, ms = 1500) { map.fitBounds(p.box, { padding: { top: 30, right: 30, bottom: 30, left: innerWidth > 1100 ? 200 : 30 }, pitch: 0, bearing: 0, duration: ms }); }
 let capTimer; function say(text, bad, ms = 6500) { const c = $("#caption"); c.textContent = text; c.className = bad ? "bad" : ""; c.hidden = false; clearTimeout(capTimer); if (ms) capTimer = setTimeout(() => c.hidden = true, ms); }
-function marks() { const L = [[0, "발견"], [60, "배치 시한"], ...phases.slice(1).map(p => [p.t, p.kind === "sight" ? "CCTV 포착" : "전진"])].filter(([t], i, a) => i !== 1 || !a.some(([u], j) => j > 1 && Math.abs(u - t) < end * .07)); let edge = -99; $("#marks").innerHTML = L.map(([t, n]) => { const full = (t - edge) / end > (live ? .15 : .07); if (full) edge = t; return `<span data-t="${t}" style="left:${t / end * 100}%">${full ? `${n} ${hm(t)}` : ""}</span>`; }).join(""); $("#time").max = end; }
+function marks() { const L = [[0, "발견"], [60, "배치 시한"], ...phases.slice(1).filter(p => !p.placed).map(p => [p.t, p.kind === "sight" ? "CCTV 포착" : "전진"])].filter(([t], i, a) => i !== 1 || !a.some(([u], j) => j > 1 && Math.abs(u - t) < end * .07)); let edge = -99; $("#marks").innerHTML = L.filter(([t]) => t <= end).map(([t, n]) => { const full = (t - edge) / end > .13; if (full) edge = t; return `<span data-t="${t}" style="left:${t / end * 100}%">${full ? `${n} ${hm(t)}` : ""}</span>`; }).join(""); $("#time").max = end; }
 function legend() {
   const m = base.modes, r = (n, k) => `<tr><td>${n}</td>${m.map(x => `<td>${x[k] >= .5 ? Math.round(x[k]) + "km" : "-"}</td>`).join("")}</tr>`;
   $("#modes").innerHTML = r("차량", "car") + r("버스", "bus") + r("기차 (근사)", "rail") + r("배 (근사)", "ship") + r("도보", "foot");
@@ -259,7 +269,7 @@ const useTraffic = async x => { traffic = x; if (!x || !x.s.length) return; cons
 async function start(o, zeroAt) {
   stop(); busy("포위망 계산 중"); zero = zeroAt; const r = await ask("start", o);
   if (r.fail) { busy(""); say(r.why, true, 0); return false; }
-  phases = []; fore = null; foreKey = ""; order(r); base = r; prepare(r); phases = [r]; now = 0; end = 200; sel = null; marks(); legend(); map.getSource("bases").setData(FC(r.units.map(u => PT(u.lon, u.lat)))); draw(true); fit(r); busy(""); return true;
+  phases = []; edits.clear(); fore = null; foreKey = ""; order(r); base = r; prepare(r); phases = [r]; now = 0; end = 200; sel = null; marks(); legend(); map.getSource("bases").setData(FC(r.units.map(u => PT(u.lon, u.lat)))); draw(true); fit(r); busy(""); return true;
 }
 function order(r) { r.teams.forEach((t, i) => { const old = phases.length ? phases[phases.length - 1].teams[i].legs : []; t.legs.forEach((l, j) => { l.order = j < old.length ? old[j].order : r.t; }); }); }
 async function act(cmd, t, lat, lon, lag = 0, fix, way) {
@@ -282,7 +292,7 @@ function roster(text, label, count, wait) {
     names.add(f[0]); out.push({ name: f[0], ...at, [count]: +rest[0], prep: rest[1] ? +rest[1] : wait }); }); return out;
 }
 const hhmm = d => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-function openSetup() { const d = new Date(); $("#found").value = hhmm(d); $("#seen").value = hhmm(new Date(d - 6e5)); $("#setup").hidden = false; }
+function openSetup() { $("#past").hidden = true; const d = new Date(); $("#found").value = hhmm(d); $("#seen").value = hhmm(new Date(d - 6e5)); $("#setup").hidden = false; }
 $("#openSetup").onclick = () => { if ($("#setup").hidden) openSetup(); else $("#setup").hidden = true; };
 let draft = null;
 $("#setup").onsubmit = async e => {
@@ -303,22 +313,30 @@ async function begin(at) {
   busy("교통 자료 확인 중"); await loadTraffic(false); const tr = latest, had = live; if (had) { await saving; await fetch("/api/archive", { method: "POST" }); revision = "0"; track.path = []; if (!track.own) refPhoto = null; }
   const issued = Math.max(0, (Date.now() - draft.found) / 60000), o = { ...draft.o, ...at, issued }; live = null; endSim(); await useTraffic(tr); const f = new Date(draft.found);
   if (!await start(o, f.getHours() * 60 + f.getMinutes())) { liveUI(); return; }
-  live = { id: Date.now(), found: draft.found, start: o, events: [], reports: {}, log: [] }; tracks = [tr]; await save("traffic", tracks); await save("session", live); goLive(); say(first(), false, 9000);
+  live = { id: Date.now(), found: draft.found, start: o, events: [], reports: {}, log: [], mark: mark(phases[0]) }; tracks = [tr]; await save("traffic", tracks); await save("session", live); goLive(); say(first(), false, 9000);
 }
-function liveUI() { document.body.classList.toggle("live", !!live); document.body.classList.toggle("sim", !!sim); $("#mode").textContent = live ? "실제 시각" : sim ? "시뮬레이션" : ""; $("#finish").hidden = !live; $("#preview").hidden = !live; $("#leave").hidden = !sim; $("#play").hidden = !!live && follow; playText(); }
+function liveUI() { document.body.classList.toggle("replay", !!replay); document.body.classList.toggle("live", !!live && !replay); document.body.classList.toggle("sim", !!sim); $("#mode").textContent = replay ? `지난 훈련 다시 보기 ${dayText(live.found)}` : live ? "실제 시각" : sim ? "시뮬레이션" : ""; $("#finish").hidden = $("#preview").hidden = !live || !!replay; $("#leave").hidden = !sim && !replay; $("#leave").textContent = replay ? "다시 보기 끝내기" : "시뮬레이션 끝내기"; $("#openSetup").hidden = $("#openPast").hidden = !!replay; $("#play").hidden = !!live && follow && !replay; playText(); }
 function goLive() { follow = true; now = clock(); end = Math.max(end, Math.ceil((now + 30) / 10) * 10); marks(); liveUI(); draw(true); }
 $("#finish").onclick = async () => { if (!confirm("훈련을 끝낼까요? " + KEPT)) return; const r = await fetch("/api/archive", { method: "POST" }).catch(() => null); if (!r || !r.ok) return say("기록을 옮기지 못했습니다. 서버 창을 확인하세요.", true, 0); location.reload(); };
 async function resume(x) {                          // 화면이나 컴퓨터가 꺼졌다 켜져도 같은 입력으로 다시 계산해 이어 간다
-  tracks = await fetch("/api/load/traffic").then(r => r.json()) || []; await useTraffic(tracks[0]); const f = new Date(x.found);
-  if (!await start(x.start, f.getHours() * 60 + f.getMinutes())) return false;
-  for (const [i, e] of x.events.entries()) { await useTraffic(tracks[i + 1]); const r = await act(e.cmd, e.t, e.lat, e.lon, e.lag, e.fix, e.way); if (!r) { say("저장된 훈련을 끝까지 불러오지 못했습니다. 앞 단계까지만 표시합니다.", true, 0); break; } r.prior = e.prior; }
-  live = x; goLive(); fit(phases[phases.length - 1]); loadTraffic(false); return true;
+  const same = await rebuild(x, await fetch("/api/load/traffic").then(r => r.json()) || []); if (same === null) return false;
+  live = x; goLive(); fit(phases[phases.length - 1]); loadTraffic(false); if (same === false) say("그동안 프로그램의 계산이 바뀌어 명령이 저장 당시와 다릅니다. 현장에 내린 명령과 비교하세요.", true, 0); return true;
+}
+// 저장된 입력으로 모든 단계를 다시 계산한다. null: 못 함, false: 저장 당시와 명령이 다름, undefined: 비교할 기록이 없음
+const mark = p => p.posts.map(q => `${q.k}:${q.team ?? "-"}`).join();
+async function rebuild(x, roads) {
+  tracks = roads; while (tracks.length <= x.events.length) tracks.push(null); await useTraffic(tracks[0]); const f = new Date(x.found); let same = x.mark ? true : undefined;
+  if (!await start(x.start, f.getHours() * 60 + f.getMinutes())) return null; const check = (p, m) => { if (m && mark(p) !== m) same = false; }; check(phases[0], x.mark);
+  for (const [i, e] of x.events.entries()) {
+    if (tracks[i + 1]) await useTraffic(tracks[i + 1]); const r = e.list ? await putTeams(e.t, e.list, e.cmd) : await act(e.cmd, e.t, e.lat, e.lon, e.lag, e.fix, e.way); if (!r) { say("저장된 훈련을 끝까지 불러오지 못했습니다. 앞 단계까지만 표시합니다.", true, 0); return null; }
+    if (!e.list) r.prior = e.prior; check(r, e.mark); }
+  return same;
 }
 async function command(cmd, at, lag = 0, way) {           // 실제 사용 중의 CCTV 포착·전진
-  follow = true; busy("교통 자료 확인 중"); await loadTraffic(false); const tr = latest && latest.s.length ? latest : traffic; await useTraffic(tr);
+  if (replay) return; follow = true; busy("교통 자료 확인 중"); await loadTraffic(false); const tr = latest && latest.s.length ? latest : traffic; await useTraffic(tr);
   const t = clock(), p = phases[phases.length - 1], fix = fixes(p, t), r = await act(cmd, t, at && at.lat, at && at.lon, lag, fix, way); if (!r) { draw(true); return; }
-  for (const q of r.posts) if (q.team !== null && !q.stay) delete live.reports[rkey(r.teams[q.team].id, q.k)];
-  live.events.push({ cmd, t: r.t, lat: at && at.lat, lon: at && at.lon, lag, fix, way, prior: r.prior }); tracks.push(tr); goLive(); fit(r); say(told(r), r.partial ? r.partial.pct < 1 : r.leaky, 12000); await save("traffic", tracks); await save("session", live);
+  renew(live.reports, r);
+  live.events.push({ cmd, t: r.t, lat: at && at.lat, lon: at && at.lon, lag, fix, way, prior: r.prior, mark: mark(r) }); const kept = tracks.filter(Boolean).pop(); tracks.push(tr && kept && tr.time === kept.time && tr.s.length === kept.s.length ? null : tr); goLive(); fit(r); say(told(r), r.partial ? r.partial.pct < 1 : r.leaky, 12000); await save("traffic", tracks); await save("session", live);
 }
 $("#copy").onclick = async () => {
   if (tab === "cctv") { const L = askText(); try { await copyText(L.join("\n")); return say(`확인할 CCTV ${L.length - 1}곳을 복사했습니다.`); } catch { return say("복사하지 못했습니다. 화면을 한 번 클릭한 뒤 다시 누르세요.", true); } }
@@ -327,10 +345,91 @@ $("#copy").onclick = async () => {
   if (p.kind === "start") for (const h of hubsAt(now)) if (h.team !== null) L.push(`경찰 ${h.team}: ${hubName(h)} ${hm(h.due)}까지 차단`);
   try { await copyText(L.join("\n")); say(`명령 ${L.length - 1}건을 복사했습니다.`); } catch { say("복사하지 못했습니다. 화면을 한 번 클릭한 뒤 다시 누르세요.", true); }
 };
+// ── 팀 위치 직접 수정: 지도에서 끌거나 좌표를 붙여 넣어 모아 두었다가 한 번에 적용한다. 명령은 그대로 두고 도착 시각만 고친다
+const edits = new Map(); let dragging = null, pasted = "";              // edits: 팀 번호 → {lat, lon, go}
+const teamAt = (p, p0, i, t) => { const { w } = whereNow(p, p0, i, t), u = base.units[p.teams[i].unit]; return w ? w.xy : [u.lon, u.lat]; };
+const jobOf = (p, i) => p.posts.find(q => q.team === i) || p.wait.find(q => q.team === i) || (p.small || []).find(q => q.team === i) || null;
+function pins(p, p0, t) {
+  if (tab !== "place") return map.getSource("pins").setData(FC([]));
+  const at = new Map(), all = p.teams.map((_, i) => i), busy = all.filter(i => jobOf(p, i)); [...busy, ...all.filter(i => !busy.includes(i))].forEach(i => { const e = edits.get(i), xy = e ? [e.lon, e.lat] : teamAt(p, p0, i, t), k = xy.map(v => v.toFixed(4)).join(); if (at.has(k)) at.get(k).n++; else at.set(k, { i, xy, n: 1, e: !!e }); });
+  map.getSource("pins").setData(FC([...at.values()].map(q => PT(...q.xy, { i: q.i, e: q.e, n: unitName(p.teams[q.i].id) + (q.n > 1 ? ` 외 ${q.n - 1}` : "") }))));
+}
+function edit(i, lat, lon, go) { const old = edits.get(i); edits.set(i, { lat, lon, go: go ?? (old ? old.go : !!jobOf(phaseAt(now), i)) }); draw(true); }
+function dragPins() {
+  const down = e => { if (tab !== "place" || picking || working || replay || (e.points && e.points.length > 1)) return; e.preventDefault(); stop(); dragging = { i: +e.features[0].properties.i, from: e.point, moved: false }; };
+  const move = e => { if (!dragging || (!dragging.moved && Math.hypot(e.point.x - dragging.from.x, e.point.y - dragging.from.y) < 6)) return; dragging.moved = true; map.getCanvas().style.cursor = "grabbing"; const p0 = phaseAt(now), old = edits.get(dragging.i); edits.set(dragging.i, { lat: e.lngLat.lat, lon: e.lngLat.lng, go: old ? old.go : !!jobOf(p0, dragging.i) }); pins(view(p0, now), p0, now); };
+  const up = () => { if (!dragging) return; const d = dragging; dragging = null; map.getCanvas().style.cursor = ""; if (d.moved) draw(true); };
+  map.on("mousedown", "pins", down); map.on("touchstart", "pins", down); map.on("mousemove", move); map.on("touchmove", move); map.on("mouseup", up); map.on("touchend", up); addEventListener("mouseup", () => setTimeout(up));
+}
+// 붙여 넣은 글: 한 줄에 "1중대 3팀, 좌표" 또는 "1중대 3팀, 좌표, 대기"
+function readPaste(text) {
+  const p = phaseAt(now), key = s => { const m = /^(.*?)[\s-]*(\d+)$/.exec(String(s).replace(/팀\s*$/, "").trim()); return m ? `${m[1].replace(/\s|부대$/g, "")}|${+m[2]}` : String(s); }, name = new Map(), twice = new Set(); p.teams.forEach((x, i) => { const k = key(unitName(x.id)); if (name.has(k)) twice.add(k); name.set(k, i); });
+  const out = []; text.split("\n").forEach((line, n) => { if (!line.trim()) return; const no = m => { throw new Error(`${n + 1}번째 줄: ${m}`); }, m = /^(.+?팀|[^,\t:]+?)\s*[,:\t ]\s*(.+)$/.exec(line.trim()); if (!m) no("팀 이름과 좌표를 쉼표로 나누어 적으세요"); const k = key(m[1]), stay = /[,\s]*(대기|정지|머묾)\s*$/.test(m[2]), at = place(m[2].replace(/[,\s]*(대기|정지|머묾|이동)\s*$/, "")); if (twice.has(k)) no(`"${m[1]}"에 맞는 팀이 둘 이상입니다`); if (!name.has(k)) no(`"${m[1]}" 팀이 없습니다`); if (!at) no("좌표를 읽을 수 없습니다"); out.push([name.get(k), at, !stay && !!jobOf(p, name.get(k))]); });
+  return out;
+}
+function placeTable(p, p0) {
+  const can = !replay, job = i => { const q = jobOf(p, i); return q ? `${esc(q.town)} ${esc(q.road)}` : "맡은 곳 없음"; }, checked = new Map(); for (const q of phases) if (q.placed && !q.filled && q.t <= now) for (const d of q.placed) checked.set(d.i, q.t);
+  let h = can ? `<div class="spot"><p>지도에서 팀을 끌어 옮기거나, 무전으로 받은 좌표를 붙여 넣으세요. 여러 팀을 모아 한 번에 적용할 수 있습니다.</p><textarea id="paste" rows="3" spellcheck="false" placeholder="1중대 3팀, 35.24, 126.70&#10;2중대 1팀, 52S CD 1234 5678, 대기">${esc(pasted)}</textarea><button data-e="read">붙여 넣은 위치 읽기</button></div>` : "";
+  if (edits.size) h += `<div class="spot on"><h3>아직 적용하지 않은 위치 ${edits.size}팀</h3>${[...edits].map(([i, e]) => { const has = !!jobOf(p, i); return `<div><b data-f="${i}">${unitName(p.teams[i].id)}</b><small>${grid8(e)}</small><button data-e="go" data-i="${i}" ${has ? "" : "disabled"} class="${e.go ? "on" : ""}">길목으로 이동 중</button><button data-e="stay" data-i="${i}" class="${e.go ? "" : "on"}">여기서 대기</button><button data-e="drop" data-i="${i}">취소</button></div>`; }).join("")}<p>"여기서 대기"로 두면 그 팀이 맡은 길목은 빈 곳이 됩니다.</p><button class="main" data-e="apply">지금 위치로 적용</button><button data-e="clear">모두 취소</button></div>`;
+  const holes = p.posts.filter(isOpen).length; if (can && !edits.size && holes) h += `<div class="spot"><p>뚫린 길목이 ${holes}곳 있습니다. 다른 팀은 그대로 두고, 제시간에 닿는 남는 팀만 골라 보냅니다.</p><button class="main" data-e="fill">뚫린 곳에 남는 팀 보내기</button></div>`;
+  return h + `<table><thead><tr><th>팀</th><th>맡은 길목</th><th>도착</th><th>위치 확인</th>${can ? "<th></th>" : ""}</tr></thead><tbody>` + p.teams.map((x, i) => [x, i]).sort((a, b) => a[0].unit - b[0].unit || a[1] - b[1]).map(([x, i]) => { const q = jobOf(p, i), late = q && q.arrive !== null && q.enemy != null && q.arrive > q.enemy; return `<tr data-f="${i}"><td class="t">${unitName(x.id)}</td><td>${job(i)}</td><td class="t ${late ? "s bad" : ""}">${!q || q.arrive == null ? "" : q.arrive <= now ? "도착" : hmUp(q.arrive)}</td><td class="t">${checked.has(i) ? hm(checked.get(i)) : "계산값"}</td>${can ? `<td><button data-e="pick" data-i="${i}">지도에서 찍기</button></td>` : ""}</tr>`; }).join("") + "</tbody></table>";
+}
+$("#table").addEventListener("input", e => { if (e.target.id === "paste") pasted = e.target.value; });
+function placeClick(e) {
+  const b = e.target.closest("[data-e]"), f = e.target.closest("[data-f]");
+  if (!b) { if (f) { const i = +f.dataset.f, p0 = phaseAt(now), g = edits.get(i); map.flyTo({ center: g ? [g.lon, g.lat] : teamAt(view(p0, now), p0, i, now), zoom: 12, pitch: 0, duration: 1400 }); } return; }
+  if (working || replay) return; const i = +b.dataset.i, k = b.dataset.e; stop();
+  if (k === "read") { try { const L = readPaste(pasted); if (!L.length) return say("붙여 넣은 위치가 없습니다.", true); for (const [n, at, go] of L) edits.set(n, { ...at, go }); pasted = ""; say(`${L.length}팀 위치를 읽었습니다. 지도에서 확인하고 적용하세요.`); return draw(true); } catch (x) { return say(x.message, true, 0); } }
+  if (k === "go" || k === "stay") { edits.get(i).go = k === "go"; return draw(true); }
+  if (k === "drop") { edits.delete(i); return draw(true); } if (k === "clear") { edits.clear(); return draw(true); }
+  if (k === "pick") return pick(i, `${unitName(phaseAt(now).teams[i].id)}의 지금 위치를 지도에서 클릭하세요`);
+  if (k === "apply") return applyEdits(); if (k === "fill") return fillGaps();
+}
+async function applyEdits() {
+  const list = [...edits].map(([i, e]) => ({ i, lat: e.lat, lon: e.lon, go: e.go })), p = await putTeams(live ? clock() : now, list); if (!p) return; edits.clear();
+  if (live) { renew(live.reports, p); live.events.push({ cmd: "place", t: p.t, list, mark: mark(p) }); tracks.push(null); goLive(); await save("session", live); } else { now = p.t; draw(true); }
+  const v = view(p, now), late = p.placed.filter(d => { const q = d.k != null && v.posts.find(x => x.k === d.k); return q && q.enemy != null && q.arrive > q.enemy; }), left = p.placed.filter(d => d.how === "here").length;
+  say(`${list.length}팀 위치를 반영했습니다.${late.length ? ` ${late.map(d => unitName(p.teams[d.i].id)).slice(0, 3).join(", ")}${late.length > 3 ? ` 외 ${late.length - 3}팀` : ""}은 도주자보다 늦을 수 있습니다.` : ""}${left ? ` ${left}팀은 그 자리에 대기합니다.` : ""}`, late.length > 0, 9000);
+}
+async function putTeams(t, list, cmd = "place") {                    // 앞 단계를 복사해 팀 위치와 도착 시각만 바꾼 단계를 만든다
+  const b = phases.indexOf(phaseAt(t)), p0 = phases[b]; if (t <= p0.t) t = p0.t + .001; busy("팀 위치 반영 중"); const r = await ask(cmd, { base: b, t, list }); busy(""); if (r.fail) { say(r.why, true, 0); return null; }
+  const share = new Map(p0.posts.map(q => [q.k, q.share])), p = { ...p0, t, posts: r.posts.map(q => ({ ...q, share: share.get(q.k) ?? q.share })), wait: p0.wait.length ? r.wait : p0.wait, small: p0.small && r.small, teams: r.teams, partial: p0.partial && { ...p0.partial, pct: r.pct }, meet: p0.meet === undefined ? undefined : r.meet, placed: r.done, filled: cmd === "fill", root: rootOf(p0), site: null };
+  phases.length = b + 1; order(p); closing(p); phases.push(p); return p;
+}
+// 새 명령이나 위치 수정 뒤에 남길 현장 보고. 옮긴 팀의 예전 보고는 지운다
+function renew(reports, p) {
+  if (!p.placed) { for (const q of p.posts) if (q.team !== null && !q.stay) delete reports[rkey(p.teams[q.team].id, q.k)]; return; }
+  for (const d of p.placed) { const id = p.teams[d.i].id; for (const k in reports) if (k.startsWith(id + "|")) delete reports[k]; const key = d.k != null ? d.k : d.small ? smallKey({ lat: d.small[0], lon: d.small[1] }) : null; if (key !== null && d.how === "at") reports[rkey(id, key)] = { arr: p.t }; else if (key !== null && d.how === "go") reports[rkey(id, key)] = { dep: d.at }; }
+}
+async function fillGaps() {
+  const t = live ? clock() : now, p0 = phaseAt(t), v = view(p0, t), out = live ? fixes(p0, t).out : [], p = await putTeams(t, { open: v.posts.filter(isOpen).map(q => q.k), out }, "fill"); if (!p) return;
+  if (live) { renew(live.reports, p); live.events.push({ cmd: "fill", t: p.t, list: { open: v.posts.filter(isOpen).map(q => q.k), out }, mark: mark(p) }); tracks.push(null); goLive(); await save("session", live); } else { now = p.t; draw(true); }
+  say(recap(p), false, 15000);
+}
+
+// ── 지난 훈련 다시 보기
+const dayText = ms => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${hhmm(d)}`; };
+$("#openPast").onclick = async () => {
+  const el = $("#past"); if (!el.hidden) return el.hidden = true; $("#setup").hidden = true; const L = await fetch("/api/records").then(r => r.ok ? r.json() : null).catch(() => null); if (!L) return say("지난 훈련을 읽지 못했습니다. 서버 창이 켜져 있는지 확인하세요.", true);
+  if (live) L.unshift({ id: "", found: live.found, seen: live.events.filter(e => e.cmd === "sight").length, placed: live.events.filter(e => e.cmd === "place").length, reports: live.log.length });
+  el.innerHTML = `<header><b>지난 훈련</b><button data-id="x">닫기</button></header>` + (L.length ? L.map(x => `<div><span>${dayText(x.found)} 발견${x.id === "" ? " (진행 중)" : ""}<small>CCTV 포착 ${x.seen}번, 위치 수정 ${x.placed}번, 현장 보고 ${x.reports}건</small></span><button class="main" data-id="${esc(x.id)}" data-done="${x.done || ""}">다시 보기</button></div>`).join("") : `<p>저장된 훈련이 없습니다. 실제 훈련을 시작하고 "훈련 종료"를 누르면 여기에 남습니다. 시뮬레이션은 저장하지 않으며, 끝난 직후 "다시 보기"로 볼 수 있습니다.</p>`); el.hidden = false;
+};
+$("#past").onclick = async e => {
+  const b = e.target.closest("[data-id]"); if (!b || working) return; $("#past").hidden = true; const id = b.dataset.id; if (id === "x") return; await saving;
+  const get = n => fetch(id ? `/api/record/${id}/${n}` : `/api/load/${n}`).then(r => r.json()).catch(() => null), [x, roads] = await Promise.all([get("session"), get("traffic")]); if (!x) return say("기록을 읽지 못했습니다.", true, 0);
+  stop(); stopTrack(); endSim(); unpick(); for (const k of [...cards.keys()]) closeCam(k); live = null; replay = { end: 0, x }; const same = await rebuild(x, roads || []); if (same === null) return setTimeout(() => location.reload(), 4000);
+  const lastT = Math.max(0, ...x.log.map(l => l[0]), ...x.events.map(v => v.t)), over = ((+b.dataset.done || Date.now()) - x.found) / 60000; replay.end = Math.max(lastT + 1, Math.min(over, lastT + 60)); live = { ...x, reports: {} }; follow = false; now = 0; end = replay.end; marks(); liveUI(); draw(true); fit(phases[0]);
+  say(same === false ? "그동안 계산 방식이 바뀌어, 아래 명령은 훈련 당시 명령과 다릅니다." : same === undefined ? "예전 기록이라 당시 명령과 같은지 확인할 수 없습니다. 지금 계산 방식으로 다시 만든 화면입니다." : "아래 재생을 누르거나 막대를 움직이세요.", same === false, 12000);
+};
+function reportsAt(t) {                               // 그 시각까지 들어온 보고만 순서대로 다시 쌓는다
+  const out = {}, L = [...replay.x.log.map(l => [l[0], 1, l]), ...phases.slice(1).map(p => [p.t, 0, p])].filter(q => q[0] <= t).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  for (const [, kind, x] of L) if (!kind) renew(out, x); else if (x[1] === "undo") delete out[x[2]]; else out[x[2]] = { ...out[x[2]], [x[1]]: x[1] === "out" ? true : x[0] }; return out;
+}
+const recap = p => p.filled ? `${hm(p.t)} 뚫린 곳에 남는 팀 보내기: ${p.placed.filter(d => d.how === "sent").map(d => { const q = p.posts.find(x => x.k === d.k); return `${unitName(p.teams[d.i].id)} → ${q.town} ${q.road} (${hmUp(q.arrive)} 도착)`; }).join(", ")}. 해당 팀에 무전으로 알리세요.` : p.placed ? `${hm(p.t)} 팀 위치 수정: ${p.placed.map(d => unitName(p.teams[d.i].id)).slice(0, 4).join(", ")}${p.placed.length > 4 ? ` 외 ${p.placed.length - 4}팀` : ""}` : p.kind === "sight" ? `${hm(p.seen)} CCTV 포착${p.cam ? ` (${p.cam})` : ""}, ${hm(p.t)} 명령. ${movedText(p)}` : `${hm(p.t)} 포착 없이 전진`;
 // ── CCTV: 지도를 키우면 점으로 보이고, 더 키우면 화면 가운데에서 가까운 곳부터 실제 영상을 띄운다
 let cams = [], camAsked = 0, camReady = null, looked = "", lookList = null;
 const rewinds = n => !window.PAGES && n.slice(0, 8).includes("국도");                       // 국도 카메라는 지난 15분을 남겨 두고, 고속도로 카메라는 실시간만 된다
-async function lookup() { if (!phases.length || working) return; const b = phases.indexOf(phaseAt(now)), key = `${b}|${phases[b].t}|${Math.floor(now / 5)}`; if (key === looked) return; looked = key; await loadCams(false); if (!cams.length) { const first = lookList === null; lookList = []; setTimeout(() => { looked = ""; if (tab === "cctv") draw(true); }, 15000); if (first) draw(true); return; } await camReady; const x = await ask("look", { base: b, t: now }); if (x.fail) return; lookList = Object.assign(x.list, { of: phases[b].t }); draw(true); }
+async function lookup() { if (!phases.length || working) return; const b = phases.indexOf(rootOf(phaseAt(now))), key = `${b}|${phases[b].t}|${Math.floor(now / 5)}`; if (key === looked) return; looked = key; await loadCams(false); if (!cams.length) { const first = lookList === null; lookList = []; setTimeout(() => { looked = ""; if (tab === "cctv") draw(true); }, 15000); if (first) draw(true); return; } await camReady; const x = await ask("look", { base: b, t: now }); if (x.fail) return; lookList = Object.assign(x.list, { of: phases[b].t }); draw(true); }
 // ── 자동 추적: 지나갔을 법한 카메라의 영상을 서버가 훑어 닮은 차를 고른다. 사람이 "이 차 맞음"을 누르면 포위망을 고치고 다음 카메라로 이어 간다
 const HUE = { white: ["흰색", "#f4f4f4"], silver: ["은색·회색", "#9aa1a9"], black: ["검정", "#1d1f22"], red: ["빨강", "#d92f2f"], blue: ["파랑", "#2f62d9"], yellow: ["노랑·주황", "#eaa21f"], green: ["초록", "#2f8f4a"] };
 let refPhoto = null;                                 // 이 화면에만 두는 찾는 차 사진
@@ -343,7 +442,7 @@ function trackCams() {
   return [...L.values()].filter(c => c.n !== track.last && cams[c.i] && cams[c.i][0] === c.n && c.to > t - (rewinds(c.n) ? 840 : 0)).sort((a, b) => soon(b) - soon(a) || b.ahead - a.ahead || had(b) - had(a) || b.p - a.p).slice(0, 18);
 }
 async function sendTrack(fresh) {
-  if (!live || !track.on || working || !lookList || lookList.of !== phases[phases.length - 1].t) return; if (fresh || track.of !== lookList.of) track.held = []; track.of = lookList.of; const L = track.held = trackCams(), key = JSON.stringify([L.map(c => [c.n, Math.round(c.from / 60)]), track.color, track.size]); if (key === track.sent && !fresh) return; track.sent = key;
+  if (!live || !track.on || working || !lookList || lookList.of !== rootOf(phases[phases.length - 1]).t) return; if (fresh || track.of !== lookList.of) track.held = []; track.of = lookList.of; const L = track.held = trackCams(), key = JSON.stringify([L.map(c => [c.n, Math.round(c.from / 60)]), track.color, track.size]); if (key === track.sent && !fresh) return; track.sent = key;
   const x = await post("/api/track", { on: true, keep: !fresh, moved: track.moved, color: track.color, size: track.size, cams: L.map(({ i, n, from, to }) => ({ i, n, from, to })) }).catch(() => ({ fail: "서버에 연결되지 않았습니다" })); track.moved = false; if (x.fail) { track.on = false; say(x.fail, true, 0); draw(true); }
 }
 function stopTrack() { closeZoom(); if (track.on) post("/api/track", { on: false }).catch(() => {}); track.on = false; track.data = null; track.sent = track.text = ""; badge(); }
@@ -448,7 +547,7 @@ function placeCams() {
 // 포착 확인: 그 시각부터 지금까지 갈 수 있는 지역을 먼저 보여주고, 영상에서 본 진행 방향을 고르면 포위망을 고친다
 let preview = null;
 async function spotted(lat, lon, at, name) {
-  if (!phases.length) return say("먼저 상황을 입력해 포위망을 계산하세요.", true); if (picking) unpick(); stop();
+  if (replay) return say("다시 보기에서는 바꿀 수 없습니다.", true); if (!phases.length) return say("먼저 상황을 입력해 포위망을 계산하세요.", true); if (picking) unpick(); stop();
   if (live) return sightAt({ lat, lon }, at ? Math.max(0, (Date.now() - at) / 60000) : lagOf(), name); return confirmSight({ lat, lon }, 0, name);
 }
 async function confirmSight(at, lag, name) {
@@ -479,16 +578,16 @@ function sightAt(at, lag, name) {
   $("#lag").value = ""; return confirmSight(at, lag, name);
 }
 $("#cctv").onclick = async () => { if (picking) return unpick(); const c = $("#coord").value.trim(); if (live && c) { const at = place(c); if (!at) return say("포착 위치 좌표를 읽을 수 없습니다. 지도에서 고르려면 비워 두세요.", true); $("#coord").value = ""; return sightAt(at, lagOf()); } pick("cctv", live ? `${$("#lag").value || "방금"} 포착한 위치를 지도에서 클릭하세요` : `${hm(now)} 기준. 포착한 위치를 지도에서 클릭하세요`); };
-map.on("click", async e => { if (!picking) return; const k = picking; unpick(); const { lng, lat } = e.lngLat; if (k === "site") return draft.sim ? beginSim({ ...draft.o, lat, lon: lng }, draft.found) : begin({ lat, lon: lng }); return spotted(lat, lng); });
+map.on("click", async e => { if (!picking) return; const k = picking; unpick(); const { lng, lat } = e.lngLat; if (typeof k === "number") return edit(k, lat, lng); if (k === "site") return draft.sim ? beginSim({ ...draft.o, lat, lon: lng }, draft.found) : begin({ lat, lon: lng }); return spotted(lat, lng); });
 $("#step").onclick = async () => { if (live) return command("advance"); stop(); const r = await act("advance", Math.max(1, now)); if (r) { now = r.t; draw(true); fit(r); say(told(r)); } };
-addEventListener("keydown", e => { if (e.key === "Escape") { if (zoom) closeZoom(); if (!$("#ask").hidden) endAsk(); if (picking) unpick(); $("#setup").hidden = true; } });
+addEventListener("keydown", e => { if (e.key === "Escape") { if (zoom) closeZoom(); if (!$("#ask").hidden) endAsk(); if (picking) unpick(); $("#setup").hidden = $("#past").hidden = true; } });
 $("#time").oninput = e => { stop(); now = live ? Math.min(+e.target.value, clock()) : +e.target.value; if (live) { follow = false; liveUI(); draw(true); } else draw(); };
 setInterval(() => { if (!live || !follow || working || !phases.length) return; now = clock(); if (now > end - 5) { end = Math.ceil((now + 60) / 10) * 10; marks(); } draw(); }, 2000);
 
 // ── 시뮬레이션: 시계가 실제 시간과 따로 움직인다. 가상 도주 차량이 달리고, 지나간 CCTV에서 발견되면 포위망을 고친다. 아무것도 저장하지 않는다
 const FAKE = { teams: 90, prep: 15, pprep: 4, cops: 4 };
 let last = 0, hold = 0, shown = new Set(), sim = null;   // sim: {run, over, base}
-const playText = () => { $("#play").textContent = live ? "지금 시각으로" : playing ? "일시정지" : sim ? (sim.over ? "처음부터" : "재생") : "시뮬레이션 시작"; };
+const playText = () => { $("#play").textContent = replay ? (playing ? "일시정지" : "재생") : live ? "지금 시각으로" : playing ? "일시정지" : sim ? (sim.over ? "다시 보기" : "재생") : "시뮬레이션 시작"; $("#again").hidden = !sim || !sim.over; };
 function stop() { playing = false; playText(); }
 function endSim() { sim = null; for (const x of ["fugitive", "trail"]) map.getSource(x).setData(FC([])); }
 async function beginSim(o, found) {
@@ -497,8 +596,9 @@ async function beginSim(o, found) {
   busy("가상 도주 차량을 정하는 중"); await loadCams(false); await camReady; const run = await ask("runaway", { seed: Math.floor(Math.random() * 1e6) }); busy(""); if (run.fail) { liveUI(); return say(run.why, true, 0); }
   sim = { run, over: null, o, found }; end = Math.max(60, Math.ceil(run.end / 10) * 10 + 5); now = 0; shown.clear(); marks(); liveUI(); draw(true); play();
 }
-function play() { if (now >= end - .01 || sim.over) return beginSim(sim.o, sim.found); playing = true; playText(); last = performance.now(); hold = 0; requestAnimationFrame(tick); }
-$("#play").onclick = () => { if (live) return goLive(); if (playing) return stop(); $("#setup").hidden = true; if (sim) return play(); const [, lat, lon] = SITES[0]; return beginSim({ lat, lon, gap: 10, inner: 20, fug: 1.1, arm: .85, move: 2, ...FAKE }, Date.now()); };
+function play() { if (now >= end - .01 || (sim && sim.over && now >= sim.over.t - .01)) now = 0; if (sim) { if (!now) shown.clear(); sim.over = null; draw(true); } playing = true; playText(); last = performance.now(); hold = 0; requestAnimationFrame(tick); }
+$("#again").onclick = () => beginSim(sim.o, sim.found);
+$("#play").onclick = () => { if (replay) return playing ? stop() : play(); if (live) return goLive(); if (playing) return stop(); $("#setup").hidden = true; if (sim) return play(); const [, lat, lon] = SITES[0]; return beginSim({ lat, lon, gap: 10, inner: 20, fug: 1.1, arm: .85, move: 2, ...FAKE }, Date.now()); };
 $("#preview").onclick = () => { if (live) return beginSim({ ...live.start }, live.found); };
 $("#leave").onclick = () => location.reload();
 $("#truth").onchange = () => draw(true);
@@ -514,12 +614,15 @@ function sighting() {
   const lag = $("#auto").value; if (lag === "off" || sim.over || phaseAt(now) !== phases[phases.length - 1]) return null; const seen = Math.max(...phases.map(p => p.seen ?? 0));
   return [...sim.run.cams].reverse().find(c => c.t <= now - lag && c.t >= seen + 15) || null;
 }
-const story = () => [[0, () => first()], [phases[0].posts.find(p => p.depart !== null)?.depart ?? 15, () => `군이 출발합니다. 그동안 경찰이 역·터미널·항구 ${base.hubs.length}곳과 가까운 길목을 막습니다.`],
+const story = () => [[0, () => first()], [phases[0].posts.find(p => p.depart !== null)?.depart ?? 15, () => base.police.length ? `군이 출발합니다. 그동안 경찰이 역·터미널·항구 ${base.hubs.length}곳과 가까운 길목을 막습니다.` : "군이 출발합니다."],
   [60, () => { const l = base.posts.filter(p => p.extra ? false : p.arrive === null || p.arrive > p.due).length; return phases.length > 1 ? "처음 명령의 배치 시한입니다." : l ? `배치 시한입니다. ${base.need}곳 중 ${l}곳에 군이 제시간에 못 왔습니다.` : `배치 시한입니다. ${base.need}곳을 모두 막았습니다.`; }]];
 async function tick(ts) {
-  if (!playing || !sim) return; const dt = Math.max(0, Math.min(.25, (ts - last) / 1000)); last = ts;
+  if (!playing || !(sim || replay)) return; const dt = Math.max(0, Math.min(.25, (ts - last) / 1000)); last = ts;
   if (hold > 0) hold -= dt; else {
-    const n = Math.min(end, now + dt * $("#speed").value / 60), ev = story().find(([t], i) => !shown.has(i) && t <= n && t >= now - .5);
+    const n = Math.min(end, now + dt * $("#speed").value / 60), next = phases.find((p, i) => i && p.t > now + 1e-6 && p.t <= n);
+    if (next) { now = next.t; draw(true); if (!next.placed) fit(next, 1800); say(recap(next), false, 9000); hold = $("#speed").value > 10 ? (next.placed ? 1.5 : 3.5) : 0; return requestAnimationFrame(tick); }   // 다시 볼 때는 명령이 바뀐 때마다 잠시 멈춘다
+    if (replay) { now = n; draw(); if (now >= end - .01) { stop(); return say("여기까지가 기록입니다."); } return requestAnimationFrame(tick); }
+    const ev = story().find(([t], i) => !shown.has(i) && t <= n && t >= now - .5);
     if (ev) { const i = story().findIndex(x => x[0] === ev[0]); shown.add(i); now = Math.max(now, ev[0]); const m = ev[1](); say(m, /못/.test(m), 7000); hold = $("#speed").value > 10 ? 2.5 : 0; } else now = n;
     const f = fate(); if (f) { sim.over = f; now = Math.max(now, f.t); stop(); draw(true); const q = f.q; return say(q ? `${hm(f.t)} ${q.town} ${q.road}에서 가상 도주 차량을 막았습니다. ${q.team !== null && q.arrive <= f.t ? unitName(phaseAt(f.t).teams[q.team].id) : `경찰 ${q.cop.id}`}이 먼저 와 있었습니다.` : `${hm(f.t)} 가상 도주 차량이 막히지 않고 빠져나갔습니다.`, !q, 0); }
     const c = sighting(); if (c) { const mine = sim, r = await act("sight", now, c.lat, c.lon, now - c.t, undefined, c.way); if (sim !== mine) return; if (r) { now = r.t; r.cam = c.name; draw(true); fit(r, 1800); say(`${hm(c.t)} ${c.name} 영상에서 발견${c.way ? `, ${c.way.text.split(" ·")[0]}으로 이동` : ""}. ${told(r)}`, r.leaky, 9000); hold = $("#speed").value > 10 ? 4 : 0; } else { stop(); return; } last = performance.now(); }

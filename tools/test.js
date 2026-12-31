@@ -52,6 +52,19 @@ if (a.fail) console.log('  전진 안 함:', a.why); else {
   ok('전진: 새 배치만으로 탈출 불가', escapeTime(e.nearest(c[4], c[5]), 135, new Map(a.posts.map(p => [p.k, -1]))) === Infinity, `${prev}→${a.need}곳`);
   ok('전진: 새 길목이 막히고 수색한 뒤에 기존 길목을 푼다', a.releaseAt >= Math.max(...a.posts.filter(p => p.depart !== null && !p.stay).map(p => p.arrive)) + 10, `닫힘 ${a.done.toFixed(0)}분, 해제 ${a.releaseAt.toFixed(0)}분`);
   ok('전진: 풀리는 팀은 기존 배치에 있던 팀', a.wait.every(p => before.some(q => q.k === p.k))); }
+// 팀 위치 직접 수정: 명령은 그대로, 도착 시각만 새 위치에서 다시. 머무는 팀의 길목은 빈다
+{ e.restore(s0); const on = r.posts.filter(p => p.team !== null && !p.extra), [A, B, X, Y] = on, u = i => r.units[r.teams[i].unit], from = k => [e.lat[e.from[k]], e.lon[e.from[k]]], z = from(X.k);
+  const list = [{ i: A.team, lat: from(A.k)[0], lon: from(A.k)[1], go: true }, { i: B.team, lat: u(B.team).lat, lon: u(B.team).lon, go: true }, { i: X.team, lat: z[0], lon: z[1], go: false }, { i: Y.team, lat: u(Y.team).lat + .05, lon: u(Y.team).lon, go: true }];
+  const q = e.place(5, list), at = k => q.posts.find(p => p.k === k); ok('위치 수정: 길목에 있는 팀은 도착', !q.fail && at(A.k).arrive === 5 && at(A.k).team === A.team, q.why || '');
+  ok('  부대에서 준비 중인 팀은 도착 시각이 그대로', Math.abs(at(B.k).arrive - B.arrive) < .01 && Math.abs(at(B.k).depart - 15) < 1e-6, `${B.arrive.toFixed(1)}→${at(B.k).arrive.toFixed(1)}`);
+  ok('  머무는 팀의 길목은 빈다', at(X.k).team === null && at(X.k).arrive === null); ok('  이미 떠난 팀은 지금 위치에서 다시', at(Y.k).arrive > 5 && at(Y.k).depart === 5, `${Y.arrive.toFixed(1)}→${at(Y.k).arrive.toFixed(1)}`);
+  ok('  고치지 않은 팀은 그대로', on.slice(4).every(p => at(p.k).arrive === p.arrive && at(p.k).team === p.team)); ok('  앞 단계 자료는 바뀌지 않음', r.posts.find(p => p.k === X.k).team === X.team);
+  const open = q.posts.filter(p => !p.extra && Math.min(p.arrive ?? 1e9, p.cop ? p.cop.arrive : 1e9) > p.enemy).map(p => p.k), snap = e.snapshot(), h = e.fill(6, [...open, X.k], []);
+  if (h.fail) console.log('  보낼 남는 팀 없음:', h.why); else { const sent = h.done.filter(d => d.how === 'sent'); ok('  빈 곳 채우기: 보낸 팀은 도주자보다 먼저, 다른 길목은 그대로', sent.every(d => { const p = h.posts.find(p => p.k === d.k); return p.arrive <= p.enemy && p.depart >= 6; }) && h.posts.every(p => p.extra || sent.some(d => d.k === p.k) || open.includes(p.k) || p.k === X.k || p.team === at(p.k).team), `${sent.length}팀`);
+    const used = h.posts.filter(p => p.team !== null).map(p => p.team); ok('  한 팀이 두 곳을 맡지 않음', new Set(used).size === used.length); } e.restore(snap);
+  { const all = e.place(7, on.slice(0, 12).map(p => ({ i: p.team, lat: from(p.k)[0], lon: from(p.k)[1], go: false }))); ok('  길목을 비우면 차단 비율이 늘지 않음', !all.fail && all.pct <= q.pct + 1e-9, `${q.pct.toFixed(0)}→${all.pct.toFixed(0)}%`); e.restore(snap); }
+  const s = e.sight(75, c[2], c[3]); ok('  다음 포착은 고친 위치에서 출발', !s.fail && s.posts.every(p => p.depart === null || p.arrive >= p.depart - 1e-6));
+  e.restore(s0); ok('  도로에서 먼 위치는 거절', e.place(5, [{ i: 0, lat: 34.0, lon: 125.0, go: false }]).fail === true); }
 // 실제 사용 조건: 직접 입력한 부대, 7분 늦은 명령, 보고 없는 팀, 고장 난 팀, 3분 지난 포착
 { const P = J('places.json'), base = { ...o, issued: 7, units: P.units.slice(0, 12).map((u, i) => ({ name: '중대' + u[0], lat: u[1], lon: u[2], teams: 4 + i % 3, prep: 10 + i })), police: P.police.slice(0, 48).map(u => ({ name: u[0] + '서', lat: u[1], lon: u[2], cars: 4, prep: 4 })) }, q = e.start(base);
   ok('실사용: 입력한 팀 수 그대로', q.teams.length === base.units.reduce((n, u) => n + u.teams, 0), q.teams.length + '팀');
