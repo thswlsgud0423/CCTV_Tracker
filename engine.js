@@ -696,23 +696,31 @@ function createEngine(g, places, nar) {
     S.cops = S.cops.filter(c => !lost.has(c.id)); for (const c of S.cops) if (x.cop[c.id] !== undefined) c.ready = x.cop[c.id];
   }
   // 사람이 알려 준 팀 위치를 넣는다. 명령은 그대로 두고 도착 시각만 새 위치에서 다시 구한다
-  // list: [{i: 팀 번호, lat, lon, go}]. go: 맡은 길목으로 계속 간다, 아니면 그 자리에 머물러 맡은 길목이 빈다
+  // list: [{i: 팀 번호, lat, lon, go, eta, est}]. go: 맡은 길목으로 계속 간다, 아니면 그 자리에 머물러 맡은 길목이 빈다
+  // eta: 사람이 적은 도착 시각(없으면 계산). 지난 시각이면 그때 도착한 것으로 본다. est: 위치는 확인한 것이 아니라 계산값이다
   const AT_POST = .5;                                 // 길목에서 이 거리(km) 안이면 도착한 것으로 본다
   function place(t, list) {
     const done = [], name = i => S.teams[i].id;
     for (const { i, lat: la, lon: lo } of list) { const v = nearest(la, lo); if (!S.teams[i]) return { fail: true, t, why: "없는 팀입니다." }; if (dist(la, lo, lat[v], lon[v]) > 5) return { fail: true, t, why: `"${name(i)}" 위치가 큰길에서 5km 넘게 떨어져 있습니다. 위치를 확인하세요.` }; }
-    for (const { i, lat: la, lon: lo, go } of list) {
+    for (const { i, lat: la, lon: lo, go, eta = null, est = false } of list) {
       const team = S.teams[i], last = team.legs[team.legs.length - 1], base = units[team.unit], here = [lo, la];
       const from0 = last ? last.xy[0] : [base.lon, base.lat], ready = last ? last.at[0] : (S.o.issued || 0) + base.prep, wait = ready > t && dist(la, lo, from0[1], from0[0]) < 1 ? ready : t;   // 아직 출발 전인 자리 근처면 준비가 끝난 뒤에, 처음 계산과 같은 곳에서 떠난다
       const v = wait > t ? (last ? last.nodes[0][0] : base.node) : nearest(la, lo), walk = wait > t ? 0 : dist(la, lo, lat[v], lon[v]) / 30 * 60;
       const mine = p => p.team === i, p = S.posts.find(mine) || S.pending.find(mine), s = S.small.find(mine), goal = p ? from[p.k] : s && s.at >= 0 ? s.at : -1, stand = z => ({ xy: [here], at: [t], nodes: [[v, z]] }), put = x => { const f = q => mine(q) ? { ...q, ...x } : q; S.posts = S.posts.map(f); S.pending = S.pending.map(f); };
       const spot = p ? [lat[goal], lon[goal]] : s ? [s.lat, s.lon] : null, near = spot && (dist(la, lo, spot[0], spot[1]) < AT_POST || !!p && dist(la, lo, p.lat, p.lon) < AT_POST);
-      if (go && near) { if (p) put({ arrive: t, depart: null, stay: true, hold: false, est: false }); else S.small = S.small.map(q => mine(q) ? { ...q, arrive: t, ok: t <= q.due } : q); team.legs.push({ xy: [here], at: [t], nodes: [[goal, t]] }); done.push({ i, how: "at", k: p ? p.k : null, small: s && [s.lat, s.lon] }); continue; }
-      if (!go || goal < 0) { if (p) put({ team: null, arrive: null, depart: null, stay: false, hold: false }); if (s) S.small = S.small.map(q => mine(q) ? { ...q, team: undefined, arrive: null, ok: false } : q); team.legs.push(stand(Math.max(wait, t + walk))); done.push({ i, how: "here" }); continue; }
+      if (go && goal >= 0 && eta !== null) {
+        const small = s && [s.lat, s.lon], end = [lon[goal], lat[goal]], set = (x, y) => { if (p) put(x); else S.small = S.small.map(q => mine(q) ? { ...q, arrive: eta, ok: eta <= q.due, eta: true } : q); team.legs.push(y); };
+        if (eta <= t) { set({ arrive: eta, depart: null, stay: true, hold: false, est: false, eta: true }, { xy: [end], at: [t], nodes: [[goal, t]] }); done.push({ i, how: "at", at: eta, est, k: p ? p.k : null, small }); continue; }
+        const go0 = eta > wait + 1 ? wait : t, r = dijkstra([[v, 0]], S.o.arm, INF, wa), l = leg(r.via, r.D, goal), full = l.at[l.at.length - 1] || 1, f = a => go0 + (eta - go0) * Math.min(1, a / full); if (l.xy.length < 2) { l.xy = [end]; l.at = [full]; }
+        set({ arrive: eta, depart: go0, stay: false, hold: false, due: p && (p.due ?? p.enemy), est: false, eta: true }, { xy: [here, ...l.xy], at: [go0, ...l.at.map(f)], nodes: [...l.nodes.slice(0, -1).map(([n, a]) => [n, f(a)]), [goal, eta]] }); done.push({ i, how: "go", at: go0, est, eta: true, k: p ? p.k : null, small }); continue;
+      }
+      // 계산한 위치(est)만으로는 도착했다고 하지 않는다
+      if (go && near && !est) { if (p) put({ arrive: t, depart: null, stay: true, hold: false, est: false, eta: false }); else S.small = S.small.map(q => mine(q) ? { ...q, eta: false, arrive: t, ok: t <= q.due } : q); team.legs.push({ xy: [here], at: [t], nodes: [[goal, t]] }); done.push({ i, how: "at", k: p ? p.k : null, small: s && [s.lat, s.lon] }); continue; }
+      if (!go || goal < 0) { if (p) put({ team: null, arrive: null, depart: null, stay: false, hold: false, eta: false }); if (s) S.small = S.small.map(q => mine(q) ? { ...q, team: undefined, arrive: null, ok: false } : q); team.legs.push(stand(Math.max(wait, t + walk))); done.push({ i, how: "here" }); continue; }
       const r = dijkstra([[v, wait + walk]], S.o.arm, INF, wa); if (!(r.D[goal] < INF)) return { fail: true, t, why: `"${name(i)}" 위치에서 맡은 길목까지 이어지는 길을 찾지 못했습니다.` };
       const l = leg(r.via, r.D, goal), end = last ? Math.max(0, last.nodes[last.nodes.length - 1][1] - last.at[last.at.length - 1]) : 0; l.xy.unshift(here); l.at.unshift(wait); if (s) l.nodes[l.nodes.length - 1][1] += end;
-      if (p) put({ arrive: r.D[goal], depart: wait, stay: false, hold: false, due: p.due ?? p.enemy, est: guess(r.via, goal) }); else { const a = r.D[goal] + end; S.small = S.small.map(q => mine(q) ? { ...q, arrive: a, ok: a <= q.due } : q); }
-      team.legs.push(l); done.push({ i, how: wait > t ? "wait" : "go", at: wait, k: p ? p.k : null, small: s && [s.lat, s.lon] });
+      if (p) put({ arrive: r.D[goal], depart: wait, stay: false, hold: false, eta: false, due: p.due ?? p.enemy, est: guess(r.via, goal) }); else { const a = r.D[goal] + end; S.small = S.small.map(q => mine(q) ? { ...q, eta: false, arrive: a, ok: a <= q.due } : q); }
+      team.legs.push(l); done.push({ i, how: wait > t ? "wait" : "go", at: wait, est, k: p ? p.k : null, small: s && [s.lat, s.lon] });
     }
     return { t, posts: S.posts, wait: S.pending, small: S.small, teams: S.teams, done, ...worth() };
   }
@@ -726,7 +734,7 @@ function createEngine(g, places, nar) {
     const same = new Map(), run = free.map(i => { const [v, a] = where(t, S.teams[i]), q = v + "|" + a; if (!same.has(q)) same.set(q, { a, r: dijkstra([[v, a + 5]], S.o.arm, INF, wa) }); return same.get(q); }), enemy = gap.map(p => p.enemy ?? INF), ofP = assign(run.map(x => gap.map(p => x.r.D[from[p.k]])), enemy, gap.map(p => p.share || 0));
     const sent = new Map(); gap.forEach((p, j) => { const x = ofP[j]; if (x >= 0 && free[x] !== p.team && run[x].r.D[from[p.k]] <= enemy[j]) sent.set(p.k, x); }); if (!sent.size) return no; const moved = new Set([...sent.values()].map(x => free[x])), off = [];
     S.posts = S.posts.map(p => { const x = sent.get(p.k); if (x === undefined) return moved.has(p.team) ? { ...p, team: null, arrive: null, depart: null, stay: false } : p; if (p.team !== null && !moved.has(p.team)) off.push(p.team);
-      const { a, r } = run[x]; S.teams[free[x]].legs.push(leg(r.via, r.D, from[p.k])); done.push({ i: free[x], how: "sent", k: p.k }); return { ...p, team: free[x], arrive: r.D[from[p.k]], depart: a + 5, stay: false, hold: false, due: p.enemy ?? p.due, est: guess(r.via, from[p.k]) }; });
+      const { a, r } = run[x]; S.teams[free[x]].legs.push(leg(r.via, r.D, from[p.k])); done.push({ i: free[x], how: "sent", k: p.k }); return { ...p, team: free[x], arrive: r.D[from[p.k]], depart: a + 5, stay: false, hold: false, eta: false, due: p.enemy ?? p.due, est: guess(r.via, from[p.k]) }; });
     for (const i of off) { const [v, a] = where(t, S.teams[i]); S.teams[i].legs.push({ xy: [[lon[v], lat[v]]], at: [a], nodes: [[v, a]] }); done.push({ i, how: "here" }); }
     return { t, posts: S.posts, wait: S.pending, small: S.small, teams: S.teams, done, ...worth() };
   }
