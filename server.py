@@ -494,7 +494,23 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    ThreadingHTTPServer.allow_reuse_address = os.name != "nt"  # 윈도에서는 켜 두면 서버 두 개가 같은 주소에 겹쳐 켜져 접속이 엉킨다
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/rev", timeout=5):
+                ours = True
+        except OSError:
+            ours = False
+        if not ours:
+            sys.exit(f"{PORT}번 주소를 다른 프로그램이 쓰고 있어 켜지 못했습니다. 컴퓨터를 다시 시작한 뒤 켜 보세요.")
+        if "--phone" in sys.argv:
+            sys.exit("서버가 이미 켜져 있습니다. 먼저 켜진 서버 창을 닫고 다시 실행하세요.")
+        print(f"서버가 이미 켜져 있어 그 화면을 엽니다: http://127.0.0.1:{PORT}", flush=True)
+        if "--no-open" not in sys.argv:
+            webbrowser.open(f"http://127.0.0.1:{PORT}")
+        sys.exit()
     threading.Thread(target=traffic_loop, daemon=True).start()
     if "--phone" in sys.argv:
         at = (sys.argv[sys.argv.index("--phone") + 1:] or [""])[0]
